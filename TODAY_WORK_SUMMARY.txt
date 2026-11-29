@@ -1551,6 +1551,17 @@ FIX DETAILS - STORE PURGE, EXPO RUNTIME & LIVE REALTIME BUYER SYNCHRONIZATION
      * Added compact-phone scaling (`isCompactPhone = screenW < 380`) for logo medallion, outer padding, card padding, and side-by-side store-type buttons (`authStoreTypeBtn`).
      * Upgraded typography (`19px` titles, `14.5px` inputs), segmented mode switcher, and `52px`-tall primary CTA buttons.
 
+96. Production Web Deployment Prep (`admin.getitng.com`) + Cross-Device Staff Login & Security (`AdminDashboard.jsx`, `vercel.json`, `api/send-email.js`, `supabase/create_staff_accounts_table.sql`):
+   - 🔐 Enforced Production Staff Login Gate:
+     * On non-localhost domains (e.g. `admin.getitng.com`), `isStaffAuthenticated` defaults to `false` (persisted per browser session via `sessionStorage`) with blank Staff ID and Password inputs.
+     * Hides the passwordless 1-Click Role Switcher demo buttons on production web, showing a clean `Authorized Access Only` RBAC guide instead.
+     * Enforces account status checks (blocks login if an account is `suspended` or `inactive`).
+   - ☁️ Cross-Device Supabase `staff_accounts` Sync (`supabase/create_staff_accounts_table.sql`):
+     * Syncs all staff accounts, Regional Managers (`MG-XXX-###`), passwords, and role permissions to Supabase `public.staff_accounts` so staff created by HQ can log in from their own phones/laptops anywhere.
+     * Live Supabase lookup fallback during sign-in ensures newly created staff can log in immediately.
+   - 🚀 1-Click Vercel Deployment Config (`vercel.json` + `api/send-email.js`):
+     * Added SPA rewrite rules in `vercel.json` and a production Vercel Serverless Function at `api/send-email.js` mirroring the Resend email relay with zero CORS errors.
+
 ===============================================================================
 END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
 ===============================================================================

@@ -487,16 +487,124 @@ export default function AdminDashboard() {
   } = usePlatform() || {};
 
   // --- 1. STAFF IDENTITY & AUTHENTICATION ---
+  const isLocalDevHost =
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1'].includes(window.location.hostname);
+
   const [staffAccounts, setStaffAccounts] = useState(() =>
     loadLocalJson(STORAGE_KEYS.STAFF_ACCOUNTS, INITIAL_STAFF_ACCOUNTS)
   );
   const [activeStaffId, setActiveStaffId] = useState(() =>
     loadLocalJson(STORAGE_KEYS.ACTIVE_STAFF_ID, 'GET-001')
   );
-  const [isStaffAuthenticated, setIsStaffAuthenticated] = useState(true);
-  const [loginStaffIdInput, setLoginStaffIdInput] = useState('GET-001');
-  const [loginPasswordInput, setLoginPasswordInput] = useState('ceo2026');
+  const [isStaffAuthenticated, setIsStaffAuthenticated] = useState(() => {
+    if (isLocalDevHost) return true;
+    try {
+      return sessionStorage.getItem('getit_admin_session_auth') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [loginStaffIdInput, setLoginStaffIdInput] = useState(() => (isLocalDevHost ? 'GET-001' : ''));
+  const [loginPasswordInput, setLoginPasswordInput] = useState(() => (isLocalDevHost ? 'ceo2026' : ''));
   const [loginErrorMsg, setLoginErrorMsg] = useState('');
+
+  // Persist session auth flag when authenticating / logging out
+  useEffect(() => {
+    try {
+      if (isStaffAuthenticated) {
+        sessionStorage.setItem('getit_admin_session_auth', '1');
+      } else {
+        sessionStorage.removeItem('getit_admin_session_auth');
+      }
+    } catch {}
+  }, [isStaffAuthenticated]);
+
+  // Cross-device Staff Accounts & Permissions Sync with Supabase (so staff created on HQ laptop can sign in at admin.getitng.com)
+  const staffSyncHydratedRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await supabaseClient
+          .from('staff_accounts')
+          .select('*')
+          .limit(300);
+        if (!cancelled && !error && Array.isArray(data) && data.length > 0) {
+          const mapped = data.map((row) => {
+            const p = typeof row.payload === 'string' ? (() => { try { return JSON.parse(row.payload); } catch { return {}; } })() : row.payload || {};
+            return {
+              ...p,
+              id: p.id || `staff-${row.staff_id}`,
+              staffId: row.staff_id,
+              fullName: row.full_name || p.fullName,
+              email: row.email || p.email,
+              phone: row.phone || p.phone,
+              position: row.position || p.position,
+              department: row.department || p.department,
+              roleTier: row.role_tier || p.roleTier,
+              password: row.password || p.password,
+              managerStaffId: row.manager_staff_id || p.managerStaffId,
+              status: row.status || p.status || 'active',
+              permissions: row.permissions || p.permissions || {},
+              territoryScope: row.territory_scope || p.territoryScope || {},
+              accessSummary: row.access_summary || p.accessSummary,
+            };
+          });
+          setStaffAccounts((prev) => {
+            const byId = new Map();
+            (Array.isArray(prev) ? prev : []).forEach((s) => {
+              if (s?.staffId) byId.set(String(s.staffId).toUpperCase(), s);
+            });
+            mapped.forEach((s) => {
+              if (s?.staffId) {
+                const k = String(s.staffId).toUpperCase();
+                byId.set(k, { ...(byId.get(k) || {}), ...s });
+              }
+            });
+            return Array.from(byId.values());
+          });
+        }
+      } catch (err) {
+        console.warn('Supabase staff_accounts fetch notice:', err);
+      } finally {
+        staffSyncHydratedRef.current = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!staffSyncHydratedRef.current || !Array.isArray(staffAccounts) || staffAccounts.length === 0) return;
+    const rows = staffAccounts
+      .filter((s) => s?.staffId && s?.fullName)
+      .map((s) => ({
+        staff_id: String(s.staffId).trim(),
+        full_name: s.fullName,
+        email: s.email || null,
+        phone: s.phone || null,
+        position: s.position || null,
+        department: s.department || null,
+        role_tier: s.roleTier || 'OPERATIONS',
+        password: s.password || getPersonUniquePassword(s, 'STAFF'),
+        manager_staff_id: s.managerStaffId || null,
+        status: s.status || 'active',
+        permissions: s.permissions || {},
+        territory_scope: s.territoryScope || {},
+        access_summary: s.accessSummary || null,
+        payload: s,
+        updated_at: new Date().toISOString(),
+      }));
+    if (rows.length > 0) {
+      supabaseClient
+        .from('staff_accounts')
+        .upsert(rows, { onConflict: 'staff_id' })
+        .then(() => {})
+        .catch(() => {});
+    }
+  }, [staffAccounts]);
 
   const activeStaff = useMemo(
     () =>
@@ -4720,22 +4828,66 @@ export default function AdminDashboard() {
                 Multi-Portal Sign In
               </h1>
               <p style={{ fontSize: '13px', color: '#9CA3AF', margin: 0, lineHeight: 1.6 }}>
-                Each role receives a dedicated, strictly isolated portal. Enter your credentials or use the 1-Click Role Switcher on the right.
+                {isLocalDevHost
+                  ? 'Each role receives a dedicated, strictly isolated portal. Enter your credentials or use the 1-Click Role Switcher on the right.'
+                  : 'Authorized GETIT Personnel Portal. Enter your HQ-issued Staff ID, Manager Code, or Agent Code and Password to access your assigned workspace.'}
               </p>
             </div>
 
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const inputTrim = loginStaffIdInput.trim().toUpperCase();
-                
-                // 1. Check Staff Accounts
-                const matched = staffAccounts.find(
+                if (!inputTrim || !loginPasswordInput) {
+                  setLoginErrorMsg('Please enter both your Staff / Partner ID and password.');
+                  return;
+                }
+
+                // 1. Check Staff Accounts (local + live Supabase fallback for cross-device login)
+                let matched = staffAccounts.find(
                   (s) => s.staffId.toUpperCase() === inputTrim || (s.email && s.email.toLowerCase() === inputTrim.toLowerCase())
                 );
+                if (!matched) {
+                  try {
+                    const { data: dbStaff } = await supabaseClient
+                      .from('staff_accounts')
+                      .select('*')
+                      .or(`staff_id.ilike.${inputTrim},email.ilike.${loginStaffIdInput.trim()}`)
+                      .limit(1)
+                      .maybeSingle();
+                    if (dbStaff) {
+                      const p = typeof dbStaff.payload === 'string' ? (() => { try { return JSON.parse(dbStaff.payload); } catch { return {}; } })() : dbStaff.payload || {};
+                      matched = {
+                        ...p,
+                        id: p.id || `staff-${dbStaff.staff_id}`,
+                        staffId: dbStaff.staff_id,
+                        fullName: dbStaff.full_name || p.fullName,
+                        email: dbStaff.email || p.email,
+                        phone: dbStaff.phone || p.phone,
+                        position: dbStaff.position || p.position,
+                        department: dbStaff.department || p.department,
+                        roleTier: dbStaff.role_tier || p.roleTier,
+                        password: dbStaff.password || p.password,
+                        status: dbStaff.status || 'active',
+                        permissions: dbStaff.permissions || p.permissions || {},
+                      };
+                      setStaffAccounts((prev) =>
+                        prev.some((s) => s.staffId.toUpperCase() === matched.staffId.toUpperCase())
+                          ? prev
+                          : [...prev, matched]
+                      );
+                    }
+                  } catch {}
+                }
+
                 if (matched) {
+                  if (String(matched.status || 'active').toLowerCase() === 'suspended' || String(matched.status || '').toLowerCase() === 'inactive') {
+                    setLoginErrorMsg(`Access revoked: ${matched.staffId} is currently suspended by HQ.`);
+                    return;
+                  }
                   const expectedStaffPwd = matched.password || getPersonUniquePassword(matched, 'STAFF');
-                  if (loginPasswordInput !== expectedStaffPwd && loginPasswordInput !== 'admin2026' && loginPasswordInput !== 'ceo2026') {
+                  const validFallback = isLocalDevHost && (loginPasswordInput === 'admin2026' || loginPasswordInput === 'ceo2026');
+                  if (loginPasswordInput !== expectedStaffPwd && !validFallback) {
                     setLoginErrorMsg(`Invalid password for ${matched.staffId}`);
                     return;
                   }
@@ -4749,8 +4901,13 @@ export default function AdminDashboard() {
                   (a) => a.agentStaffId?.toUpperCase() === inputTrim || a.phone?.replace(/\s+/g, '') === inputTrim.replace(/\s+/g, '')
                 );
                 if (matchedAgent) {
+                  if (String(matchedAgent.status || '').toUpperCase() === 'SUSPENDED') {
+                    setLoginErrorMsg(`Access revoked: Agent ${matchedAgent.agentStaffId} is suspended.`);
+                    return;
+                  }
                   const expectedAgentPwd = matchedAgent.password || getPersonUniquePassword(matchedAgent, 'AGENT');
-                  if (loginPasswordInput !== expectedAgentPwd && loginPasswordInput !== 'agent2026' && loginPasswordInput !== '1234' && loginPasswordInput !== matchedAgent.phone) {
+                  const validAgentFallback = isLocalDevHost && (loginPasswordInput === 'agent2026' || loginPasswordInput === '1234');
+                  if (loginPasswordInput !== expectedAgentPwd && !validAgentFallback && loginPasswordInput !== matchedAgent.phone) {
                     setLoginErrorMsg(`Invalid password for Field Agent ${matchedAgent.fullName}`);
                     return;
                   }
@@ -4769,17 +4926,17 @@ export default function AdminDashboard() {
                   return;
                 }
 
-                setLoginErrorMsg('Account not found. Click any role card on the right to sign in.');
+                setLoginErrorMsg('Account not found. Check your Staff ID / Email or contact GETIT HQ.');
               }}
               style={{ marginTop: '24px' }}
             >
               <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#D1D5DB', display: 'block', marginBottom: '4px' }}>
-                Staff ID or Agent ID / Phone
+                Staff ID, Email, or Agent / Manager Code
               </label>
               <input
                 value={loginStaffIdInput}
                 onChange={(e) => setLoginStaffIdInput(e.target.value)}
-                placeholder="e.g. GET-001, GET-005, GET-AG-042"
+                placeholder="e.g. GET-001, MG-ABJ-001, AG-ABJ-001"
                 style={{
                   width: '100%',
                   padding: '12px 14px',
@@ -4842,12 +4999,41 @@ export default function AdminDashboard() {
             </form>
           </div>
 
-          {/* Right Column: 1-Click Role-Specific Portals Switcher */}
+          {/* Right Column: Production Security Info OR Local Dev 1-Click Role Switcher */}
           <div style={{ padding: '36px 32px', background: '#FAFBFC', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+            {!isLocalDevHost ? (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                  <h3 style={{ fontSize: '17px', fontWeight: 900, color: BRAND.textHeading, margin: 0 }}>
+                    Authorized Access Only
+                  </h3>
+                  <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '6px', background: '#DCFCE7', color: '#15803D' }}>
+                    RBAC ENFORCED
+                  </span>
+                </div>
+                <p style={{ fontSize: '13px', color: BRAND.textMuted, margin: '0 0 18px 0', lineHeight: 1.6 }}>
+                  Your account automatically loads only the modules and permissions granted by GETIT Central HQ:
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#065F46' }}>🏛️ Executives & Department Staff</div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>Sign in with your HQ Staff ID (e.g. GET-001) or work email & password.</div>
+                  </div>
+                  <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F766E' }}>🗺️ Regional Managers (MG-XXX-###)</div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>Sign in with your Manager Code (e.g. MG-ABJ-001) & password to manage your territory & agents.</div>
+                  </div>
+                  <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#1D4ED8' }}>📱 Field Agents (AG-XXX-###)</div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>Sign in with your Agent Code (e.g. AG-ABJ-001) & password to track onboarded shops & commissions.</div>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                 <h3 style={{ fontSize: '17px', fontWeight: 900, color: BRAND.textHeading, margin: 0 }}>
-                  1-Click Portal Selector
+                  1-Click Portal Selector (Local Dev Only)
                 </h3>
                 <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', background: '#DCFCE7', color: '#15803D' }}>
                   STRICT ISOLATION
@@ -5047,6 +5233,7 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </div>
+            )}
 
             <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: `1px solid ${BRAND.cardBorder}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: BRAND.textMuted }}>
               <span>🔒 Zero Fake Placeholders Active</span>
