@@ -1562,6 +1562,12 @@ FIX DETAILS - STORE PURGE, EXPO RUNTIME & LIVE REALTIME BUYER SYNCHRONIZATION
    - 🚀 1-Click Vercel Deployment Config (`vercel.json` + `api/send-email.js`):
      * Added SPA rewrite rules in `vercel.json` and a production Vercel Serverless Function at `api/send-email.js` mirroring the Resend email relay with zero CORS errors.
 
+97. Reusable Standby Candidates Email Broadcast Modal (`src/components/admin/StandbyEmailBlastModal.jsx` & `AdminDashboard.jsx`):
+   - 📧 1-Click `Email All Standby (<count>)` Button in Staff Enrollment Header:
+     * Opens an executive broadcast modal pre-loaded with all `STANDBY` candidates who have valid email addresses, with per-recipient checkboxes (`Select All` / `Clear All`).
+     * Pre-filled with editable subject (`Congratulations! Selected for GETIT Virtual 1-on-1 Interview (Dec 2–4)`) and personalized message body (`{{name}}` auto-replaced per candidate) informing them they have been selected for a virtual 1-on-1 interview on December 2nd, 3rd, or 4th and that the meeting link will be shared shortly.
+     * Wraps every message in a branded GETIT Nigeria HTML email template and dispatches via `/api/send-email` (`GETIT Careers <careers@getitng.com>`) with safe 350ms pacing, live progress bar, per-candidate delivery log, and a `Send Test Preview to Myself` button.
+
 ===============================================================================
 END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
 ===============================================================================

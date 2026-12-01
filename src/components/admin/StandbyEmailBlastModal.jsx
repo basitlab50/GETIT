@@ -1,0 +1,515 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Mail, Send, CheckCircle2, AlertTriangle, X } from 'lucide-react';
+
+const DEFAULT_SUBJECT = 'Congratulations! Selected for GETIT Virtual 1-on-1 Interview (Dec 2–4)';
+const DEFAULT_BODY = `Dear {{name}},
+
+Congratulations! Following a careful review of your application for the Regional Operations Manager position at GETIT Nigeria, we are pleased to inform you that you have been selected to advance to the next stage of our recruitment process.
+
+We are preparing a brief virtual 1-on-1 interview with you on either December 2nd, 3rd, or 4th, 2026. Your exact interview date, time slot, and meeting link will be shared with you shortly.
+
+Please keep an eye on your email inbox and WhatsApp so you do not miss your scheduled appointment.
+
+Warm regards,
+GETIT Executive Management & Recruitment Desk
+https://getitng.com`;
+
+function buildBrandedHtml(personalizedBody, subject) {
+  const escaped = String(personalizedBody || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const paragraphs = escaped
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 14px 0;line-height:1.65;color:#1E293B;font-size:15px;">${p.replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+
+  return `
+  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background:#F1F5F9; padding:28px 16px;">
+    <div style="max-width:600px; margin:0 auto; background:#FFFFFF; border-radius:16px; overflow:hidden; border:1px solid #E2E8F0; box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+      <div style="background:linear-gradient(135deg, #042F2E 0%, #0F766E 100%); padding:26px 28px; color:#FFFFFF;">
+        <div style="font-size:11px; font-weight:800; letter-spacing:1.4px; color:#5EEAD4; text-transform:uppercase;">GETIT NIGERIA • EXECUTIVE RECRUITMENT</div>
+        <h1 style="margin:6px 0 0 0; font-size:20px; font-weight:900; line-height:1.3;">${subject.replace(/</g, '&lt;')}</h1>
+      </div>
+      <div style="padding:26px 28px;">
+        ${paragraphs}
+        <div style="margin-top:20px; padding:14px 16px; border-radius:10px; background:#F0FDFA; border:1px solid #99F6E4; color:#0F766E; font-size:13px; font-weight:700;">
+          📅 Interview Dates Window: December 2nd, 3rd, or 4th, 2026 • 🔗 Virtual Meeting Link to be shared shortly
+        </div>
+      </div>
+      <div style="padding:16px 28px; background:#F8FAFC; border-top:1px solid #E2E8F0; font-size:11.5px; color:#64748B;">
+        Sent officially by GETIT Nigeria Careers Desk (careers@getitng.com). Please do not share confidential interview links once received.
+      </div>
+    </div>
+  </div>`;
+}
+
+export default function StandbyEmailBlastModal({
+  isOpen,
+  onClose,
+  standbyApplicants = [],
+  onBlastComplete,
+}) {
+  const validRecipients = useMemo(
+    () =>
+      (Array.isArray(standbyApplicants) ? standbyApplicants : []).filter(
+        (a) => a && a.email && String(a.email).includes('@')
+      ),
+    [standbyApplicants]
+  );
+
+  const [subject, setSubject] = useState(DEFAULT_SUBJECT);
+  const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_BODY);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [isSending, setIsSending] = useState(false);
+  const [isSendingTest, setIsSendingTest] = useState(false);
+  const [testResultMsg, setTestResultMsg] = useState('');
+  const [progress, setProgress] = useState({ total: 0, sent: 0, failed: 0, currentName: '' });
+  const [deliveryLogs, setDeliveryLogs] = useState([]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedIds(new Set(validRecipients.map((r) => r.id)));
+      setDeliveryLogs([]);
+      setTestResultMsg('');
+      setProgress({ total: 0, sent: 0, failed: 0, currentName: '' });
+    }
+  }, [isOpen, validRecipients]);
+
+  if (!isOpen) return null;
+
+  const toggleRecipient = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectedRecipients = validRecipients.filter((r) => selectedIds.has(r.id));
+
+  const dispatchSingleEmail = async ({ to, fullName }) => {
+    const cleanName = fullName || 'Candidate';
+    const personalizedBody = bodyTemplate.replace(/\{\{\s*name\s*\}\}/gi, cleanName);
+    const html = buildBrandedHtml(personalizedBody, subject);
+
+    const res = await fetch('/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: 'GETIT Careers <careers@getitng.com>',
+        to: [to.trim()],
+        subject: subject.trim() || DEFAULT_SUBJECT,
+        html,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+    }
+    return data;
+  };
+
+  const handleSendTestToSelf = async () => {
+    setIsSendingTest(true);
+    setTestResultMsg('');
+    try {
+      await dispatchSingleEmail({ to: 'basitlab50@gmail.com', fullName: 'Abdul Basit (Preview)' });
+      setTestResultMsg('✅ Test preview email sent to basitlab50@gmail.com!');
+    } catch (err) {
+      setTestResultMsg(`❌ Test send failed: ${err?.message || err}`);
+    } finally {
+      setIsSendingTest(false);
+    }
+  };
+
+  const handleSendToAllSelected = async () => {
+    if (selectedRecipients.length === 0 || isSending) return;
+    const confirmed = window.confirm(
+      `Send this selection & interview alert email to ${selectedRecipients.length} Standby candidate(s)?`
+    );
+    if (!confirmed) return;
+
+    setIsSending(true);
+    setDeliveryLogs([]);
+    setProgress({ total: selectedRecipients.length, sent: 0, failed: 0, currentName: '' });
+
+    let sentCount = 0;
+    let failedCount = 0;
+
+    for (const candidate of selectedRecipients) {
+      setProgress({
+        total: selectedRecipients.length,
+        sent: sentCount,
+        failed: failedCount,
+        currentName: candidate.fullName,
+      });
+
+      try {
+        await dispatchSingleEmail({ to: candidate.email, fullName: candidate.fullName });
+        sentCount += 1;
+        setDeliveryLogs((prev) => [
+          { id: candidate.id, name: candidate.fullName, email: candidate.email, ok: true },
+          ...prev,
+        ]);
+      } catch (err) {
+        failedCount += 1;
+        setDeliveryLogs((prev) => [
+          {
+            id: candidate.id,
+            name: candidate.fullName,
+            email: candidate.email,
+            ok: false,
+            error: err?.message || 'Send failed',
+          },
+          ...prev,
+        ]);
+      }
+
+      setProgress({
+        total: selectedRecipients.length,
+        sent: sentCount,
+        failed: failedCount,
+        currentName: candidate.fullName,
+      });
+
+      // Safe 350ms spacing between Resend API calls to avoid rate-limit errors
+      await new Promise((r) => setTimeout(r, 350));
+    }
+
+    setIsSending(false);
+    if (typeof onBlastComplete === 'function') {
+      onBlastComplete({ total: selectedRecipients.length, sent: sentCount, failed: failedCount, subject });
+    }
+  };
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 10020,
+        background: 'rgba(15, 23, 42, 0.72)',
+        backdropFilter: 'blur(5px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '760px',
+          maxHeight: '92vh',
+          background: '#FFFFFF',
+          borderRadius: '18px',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.35)',
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            background: 'linear-gradient(135deg, #4C1D95 0%, #6D28D9 100%)',
+            color: '#FFFFFF',
+            padding: '18px 22px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: '10.5px', fontWeight: 800, letterSpacing: '1px', color: '#DDD6FE', textTransform: 'uppercase' }}>
+              STANDBY SELECTION BROADCAST • RESEND VERIFIED (careers@getitng.com)
+            </div>
+            <h3 style={{ margin: '3px 0 0 0', fontSize: '18px', fontWeight: 900 }}>
+              📧 Email All Standby Candidates ({selectedRecipients.length} of {validRecipients.length} Selected)
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => !isSending && onClose()}
+            disabled={isSending}
+            style={{
+              width: '34px',
+              height: '34px',
+              borderRadius: '50%',
+              border: 'none',
+              background: 'rgba(255,255,255,0.18)',
+              color: '#FFFFFF',
+              cursor: isSending ? 'not-allowed' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div style={{ padding: '20px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {/* Subject */}
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
+              Email Subject Line *
+            </label>
+            <input
+              type="text"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              disabled={isSending}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1.5px solid #CBD5E1',
+                fontSize: '13px',
+                fontWeight: 700,
+                color: '#0F172A',
+                boxSizing: 'border-box',
+              }}
+            />
+          </div>
+
+          {/* Message Body */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
+              <label style={{ fontSize: '12px', fontWeight: 800, color: '#334155' }}>
+                Personalized Message Body *
+              </label>
+              <span style={{ fontSize: '11px', color: '#6D28D9', fontWeight: 700 }}>
+                Tip: <code>{'{{name}}'}</code> is replaced automatically with each candidate's full name
+              </span>
+            </div>
+            <textarea
+              rows={8}
+              value={bodyTemplate}
+              onChange={(e) => setBodyTemplate(e.target.value)}
+              disabled={isSending}
+              style={{
+                width: '100%',
+                padding: '11px 12px',
+                borderRadius: '10px',
+                border: '1.5px solid #CBD5E1',
+                fontSize: '13px',
+                lineHeight: 1.55,
+                color: '#0F172A',
+                fontFamily: 'inherit',
+                boxSizing: 'border-box',
+                resize: 'vertical',
+              }}
+            />
+          </div>
+
+          {/* Recipient Checklist */}
+          <div style={{ border: '1px solid #E2E8F0', borderRadius: '12px', padding: '12px', background: '#F8FAFC' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 800, color: '#0F172A' }}>
+                Recipients ({selectedRecipients.length} / {validRecipients.length} Standby candidates with valid email)
+              </span>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => setSelectedIds(new Set(validRecipients.map((r) => r.id)))}
+                  style={{ fontSize: '11px', fontWeight: 800, color: '#0F766E', background: '#CCFBF1', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => setSelectedIds(new Set())}
+                  style={{ fontSize: '11px', fontWeight: 800, color: '#475569', background: '#E2E8F0', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+
+            {validRecipients.length === 0 ? (
+              <div style={{ fontSize: '12px', color: '#64748B', padding: '10px 0' }}>
+                No Standby candidates with valid email addresses found yet.
+              </div>
+            ) : (
+              <div style={{ maxHeight: '150px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '6px' }}>
+                {validRecipients.map((cand) => {
+                  const checked = selectedIds.has(cand.id);
+                  return (
+                    <label
+                      key={cand.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '7px',
+                        padding: '6px 8px',
+                        borderRadius: '8px',
+                        background: checked ? '#FFFFFF' : '#F1F5F9',
+                        border: checked ? '1px solid #C4B5FD' : '1px solid #E2E8F0',
+                        fontSize: '11.5px',
+                        cursor: isSending ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={isSending}
+                        onChange={() => toggleRecipient(cand.id)}
+                      />
+                      <div style={{ overflow: 'hidden' }}>
+                        <div style={{ fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {cand.fullName}
+                        </div>
+                        <div style={{ fontSize: '10.5px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {cand.email}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Test send notice */}
+          {testResultMsg && (
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: '8px',
+                background: testResultMsg.startsWith('✅') ? '#ECFDF5' : '#FEF2F2',
+                border: testResultMsg.startsWith('✅') ? '1px solid #10B981' : '1px solid #FCA5A5',
+                color: testResultMsg.startsWith('✅') ? '#065F46' : '#991B1B',
+                fontSize: '12px',
+                fontWeight: 700,
+              }}
+            >
+              {testResultMsg}
+            </div>
+          )}
+
+          {/* Live Progress & Delivery Log */}
+          {progress.total > 0 && (
+            <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#F0FDFA', border: '1.5px solid #0D9488' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '12px', fontWeight: 800, color: '#042F2E' }}>
+                <span>
+                  {isSending
+                    ? `⏳ Sending to ${progress.currentName}... (${progress.sent + progress.failed} / ${progress.total})`
+                    : `✅ Broadcast Complete — Sent: ${progress.sent} | Failed: ${progress.failed}`}
+                </span>
+                <span>{Math.round(((progress.sent + progress.failed) / progress.total) * 100)}%</span>
+              </div>
+              <div style={{ height: '8px', borderRadius: '999px', background: '#CCFBF1', overflow: 'hidden', marginBottom: '8px' }}>
+                <div
+                  style={{
+                    width: `${Math.round(((progress.sent + progress.failed) / progress.total) * 100)}%`,
+                    height: '100%',
+                    background: '#0F766E',
+                    transition: 'width 0.25s ease',
+                  }}
+                />
+              </div>
+              <div style={{ maxHeight: '110px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11.5px' }}>
+                {deliveryLogs.map((log) => (
+                  <div key={log.id} style={{ display: 'flex', alignItems: 'center', gap: '6px', color: log.ok ? '#065F46' : '#991B1B' }}>
+                    {log.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+                    <strong>{log.name}</strong> ({log.email}) — {log.ok ? 'Sent' : `Failed: ${log.error}`}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div
+          style={{
+            padding: '14px 22px',
+            background: '#F8FAFC',
+            borderTop: '1px solid #E2E8F0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
+          }}
+        >
+          <button
+            type="button"
+            onClick={handleSendTestToSelf}
+            disabled={isSending || isSendingTest}
+            style={{
+              padding: '9px 14px',
+              borderRadius: '10px',
+              background: '#FFFFFF',
+              border: '1.5px solid #CBD5E1',
+              color: '#334155',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: isSending || isSendingTest ? 'not-allowed' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <Mail size={14} />
+            <span>{isSendingTest ? 'Sending Test...' : 'Send Test Preview to Myself'}</span>
+          </button>
+
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              type="button"
+              onClick={() => !isSending && onClose()}
+              disabled={isSending}
+              style={{
+                padding: '9px 16px',
+                borderRadius: '10px',
+                background: '#E2E8F0',
+                border: 'none',
+                color: '#334155',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                cursor: isSending ? 'not-allowed' : 'pointer',
+              }}
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={handleSendToAllSelected}
+              disabled={isSending || selectedRecipients.length === 0}
+              style={{
+                padding: '10px 18px',
+                borderRadius: '10px',
+                background: '#6D28D9',
+                border: 'none',
+                color: '#FFFFFF',
+                fontSize: '12.5px',
+                fontWeight: 900,
+                cursor: isSending || selectedRecipients.length === 0 ? 'not-allowed' : 'pointer',
+                opacity: isSending || selectedRecipients.length === 0 ? 0.65 : 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                boxShadow: '0 4px 12px rgba(109, 40, 217, 0.35)',
+              }}
+            >
+              <Send size={14} />
+              <span>
+                {isSending
+                  ? `Sending (${progress.sent + progress.failed}/${progress.total})...`
+                  : `Send Email to ${selectedRecipients.length} Standby Candidate${selectedRecipients.length === 1 ? '' : 's'}`}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

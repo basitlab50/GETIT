@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { exportApplicantFullPdf, exportApplicantTextSummary } from '../../utils/applicantExport';
 import ApplicantCvPreview from './ApplicantCvPreview';
+import StandbyEmailBlastModal from './StandbyEmailBlastModal';
 import {
   extractStateCode,
   generatePartnerCode,
@@ -1759,6 +1760,7 @@ export default function AdminDashboard() {
   const [selectedChartIdx, setSelectedChartIdx] = useState(null);
   const [hoveredChartIdx, setHoveredChartIdx] = useState(null);
   const [showNewStaffModal, setShowNewStaffModal] = useState(false);
+  const [showStandbyBlastModal, setShowStandbyBlastModal] = useState(false);
   const [staffSearchQuery, setStaffSearchQuery] = useState('');
   const [staffDeptFilter, setStaffDeptFilter] = useState('ALL');
   const [newStaffForm, setNewStaffForm] = useState({
@@ -6142,6 +6144,28 @@ export default function AdminDashboard() {
             </button>
             <button
               type="button"
+              onClick={() => setShowStandbyBlastModal(true)}
+              style={{
+                padding: '8px 14px',
+                borderRadius: '10px',
+                background: '#6D28D9',
+                border: '1px solid #6D28D9',
+                color: '#FFFFFF',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                boxShadow: '0 2px 8px rgba(109, 40, 217, 0.25)',
+              }}
+              title="Send a personalized selection & interview alert email to all Standby candidates"
+            >
+              <Mail size={14} />
+              <span>Email All Standby ({standbyCount})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => fetchManagementApplicationsFromSupabase({ silent: false })}
               disabled={fetchMgmtAppsLoading}
               style={{
@@ -7828,6 +7852,32 @@ export default function AdminDashboard() {
             </div>
           </div>
         )}
+
+        {/* ========================================================================= */}
+        {/* STANDBY CANDIDATES EMAIL BROADCAST MODAL */}
+        {/* ========================================================================= */}
+        <StandbyEmailBlastModal
+          isOpen={showStandbyBlastModal}
+          onClose={() => setShowStandbyBlastModal(false)}
+          standbyApplicants={managementApplications.filter((a) => a.status === 'STANDBY')}
+          onBlastComplete={({ total, sent, failed, subject }) => {
+            recordAudit({
+              module: 'Regional Governance & Recruitment',
+              actionType: 'STANDBY_EMAIL_BLAST',
+              targetEntity: `${sent}/${total} Standby Candidates`,
+              previousValue: 'STANDBY',
+              newValue: `EMAIL_SENT (${sent} sent, ${failed} failed)`,
+              reason: `Subject: "${subject}" dispatched by ${activeStaff?.fullName || 'CEO'}`,
+            });
+            if (notify) {
+              notify(
+                'Standby Email Broadcast Finished',
+                `Delivered to ${sent} of ${total} Standby candidate(s)${failed > 0 ? ` (${failed} failed)` : ''}.`,
+                failed === 0 ? 'success' : 'warning'
+              );
+            }
+          }}
+        />
 
         {/* ========================================================================= */}
         {/* INTERVIEW SCHEDULING & SHORTLIST DISPATCH MODAL */}
