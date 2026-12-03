@@ -103,21 +103,24 @@ export default async function handler(req, res) {
     const payload = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     const action = String(payload.action || '').toLowerCase();
 
-    const clientId =
+    const clientId = String(
       process.env.BOLT_CLIENT_ID ||
       process.env.VITE_BOLT_CLIENT_ID ||
       payload.clientId ||
-      '';
-    const clientSecret =
+      ''
+    ).trim();
+    const clientSecret = String(
       process.env.BOLT_CLIENT_SECRET ||
       process.env.VITE_BOLT_CLIENT_SECRET ||
       payload.clientSecret ||
-      '';
-    const environment =
+      ''
+    ).trim();
+    const environment = String(
       payload.environment ||
       process.env.BOLT_ENVIRONMENT ||
       process.env.VITE_BOLT_ENVIRONMENT ||
-      'sandbox';
+      'sandbox'
+    ).trim();
 
     if (!clientId || !clientSecret) {
       return res.status(500).json({
