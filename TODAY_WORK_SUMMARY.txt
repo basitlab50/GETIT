@@ -1598,3 +1598,8 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
     - Updated `mobile/App.js` so Email OTP (via verified `security@getitng.com`) is the default verification method for Sign In and Sign Up (eliminating SMS sandbox simulator popups), while entering a Phone Number automatically switches to Phone + Password sign-in.
     - Made Email Address the primary field on Buyer & Merchant Sign Up (with Phone Number optional for delivery contact).
     - Added `sendWelcomeSignupEmail` in `mobile/services/otpDispatchService.js` (`GETIT Welcome <welcome@getitng.com>`, with `/api/send-email` fallback) to automatically send a branded welcome email with quick app usage tips to new users' Gmail/email upon sign-up, plus added a `✉️ Send Welcome Message & App Tips to Email` button in the Profile screen.
+
+102. Dedicated Registered Shoppers & Registered Merchants Intelligence Directories
+    - Created `src/components/admin/RegisteredDirectoryView.jsx` providing full searchable, filterable, clickable row directories for both Registered Shoppers (`mode="shoppers"`) and Registered Merchants (`mode="merchants"`).
+    - Tapping any Shopper or Merchant row opens a 360° Intelligence modal displaying Date & Time of Sign-Up, Last Signed In, First Order, Last Ordered, Total Orders, Total Amount Spent / Sales Volume, Total GETIT Commissions earned, Average Order Value, complete Order History, and Live App Activity Trail from Supabase `audit_logs`.
+    - Added a dedicated `USERS & MERCHANTS` sidebar section (`🛍️ Registered Shoppers` and `🏪 Registered Merchants` with live count badges) in `src/components/admin/AdminDashboard.jsx`, wired to live Supabase `users` and `audit_logs` tables alongside `liveOrders` and `unifiedStores`.
