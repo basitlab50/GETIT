@@ -1575,9 +1575,23 @@ export default function AdminDashboard() {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      return { ok: res.ok, data };
+      if (res.ok) {
+        if (notify) {
+          notify('Login Credentials Emailed', `Sent ${staffId} login credentials & portal link to ${cleanEmail}.`, 'success');
+        }
+        return { ok: true, data };
+      } else {
+        const errMsg = data?.error || data?.message || `HTTP ${res.status}`;
+        if (notify) {
+          notify('Email Dispatch Failed', `Could not email ${cleanEmail}: ${errMsg}`, 'warning');
+        }
+        return { ok: false, error: errMsg };
+      }
     } catch (err) {
       console.warn('Welcome credentials email notice:', err);
+      if (notify) {
+        notify('Email Dispatch Failed', `Could not email ${cleanEmail}: ${err?.message || 'Network error'}`, 'warning');
+      }
       return { ok: false, error: err?.message };
     }
   };
@@ -1740,13 +1754,21 @@ export default function AdminDashboard() {
       manager_override_per_shop: Number(assignedManager?.managerOverridePerStore) || 1500,
       status: newAgent.status,
     });
+    sendStaffWelcomeCredentialsEmail({
+      fullName: newAgent.fullName,
+      email: newAgent.email,
+      staffId: newAgent.agentStaffId,
+      password: uniqueAgentPwd,
+      roleLabel: 'Field Agent',
+      territoryName: newAgent.territoryName,
+    });
     recordAudit({
       module: 'Field Agent Governance',
       actionType: 'RECRUIT_FIELD_AGENT',
       targetEntity: `${newAgent.fullName} (${newAgent.agentStaffId})`,
       previousValue: 'Prospective Candidate',
       newValue: newAgent.status,
-      reason: `Recruited into ${newAgent.territoryName} under Manager ${assignedManager.fullName} by ${activeStaff.fullName}`,
+      reason: `Recruited into ${newAgent.territoryName} under Manager ${assignedManager?.fullName || 'Central HQ'} by ${activeStaff.fullName}`,
     });
     if (notify) {
       if (newAgent.approvalStatus === 'APPROVED') {
@@ -20498,18 +20520,35 @@ export default function AdminDashboard() {
                       type="button"
                       onClick={() => {
                         if (!newStaffForm.fullName.trim()) return;
-                        const nextId = `GET-0${staffAccounts.length + 1}`;
+                        const nextId = `GET-${String(staffAccounts.length + 1).padStart(3, '0')}`;
                         const template = staffAccounts[3] || INITIAL_STAFF_ACCOUNTS[3];
+                        const staffEmail = newStaffForm.email.trim() || `${nextId.toLowerCase()}@getit.ng`;
+                        const staffPos = newStaffForm.position.trim() || 'Operations Coordinator';
+                        const staffDept = newStaffForm.department || 'Operations & Fulfilment';
+                        const uniqueStaffPwd = getPersonUniquePassword(
+                          { fullName: newStaffForm.fullName.trim(), staffId: nextId },
+                          'STAFF'
+                        );
                         const created = {
                           ...template,
+                          id: `staff-${nextId}`,
                           staffId: nextId,
                           fullName: newStaffForm.fullName.trim(),
-                          email: newStaffForm.email.trim() || `${nextId.toLowerCase()}@getit.ng`,
-                          position: newStaffForm.position.trim() || 'Operations Coordinator',
-                          department: newStaffForm.department || 'Operations & Fulfilment',
+                          email: staffEmail,
+                          password: uniqueStaffPwd,
+                          position: staffPos,
+                          department: staffDept,
                           status: 'active',
                         };
                         setStaffAccounts((prev) => [...prev, created]);
+                        sendStaffWelcomeCredentialsEmail({
+                          fullName: created.fullName,
+                          email: created.email,
+                          staffId: created.staffId,
+                          password: uniqueStaffPwd,
+                          roleLabel: `${created.position} (${created.department})`,
+                          territoryName: 'GETIT Headquarters',
+                        });
                         setShowNewStaffModal(false);
                         setNewStaffForm({ fullName: '', email: '', position: 'Operations Coordinator', department: 'Operations & Fulfilment' });
                         recordAudit({
