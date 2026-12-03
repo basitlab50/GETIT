@@ -1588,3 +1588,8 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
     - Added a responsive Manager Profile, Performance & Live Activity Overview section inside the Dedicated Manager Dashboard showing Manager Type, Staff ID, Email, Phone, Territory/Districts, live status badge, 4 clickable KPI tiles (Field Agents, Stores Onboarded, Commission Float, Territory Orders), and Recent Live Activity feed.
     - Made every Field Agent card inside the Manager Dashboard clickable to drill directly into the Field Agent side with Shops Onboarded and Commission Made displayed upfront, plus a `← Back to Manager` button in the Field Agent portal top bar.
     - Moved `Restrict Account` / `Unrestrict Account` and `Remove Manager` into a dedicated Administrator Account Access & Archive Controls section at the bottom of the Manager Dashboard.
+
+100. Bolt Ride Booker Serverless Proxy (/api/bolt) & Live Sandbox Verification
+    - Created Vercel serverless proxy `api/bolt.js` supporting `token`, `sandbox_session`, `estimate`, `create`, `details`, `location`, `advance_state`, and `cancel` using server-side `BOLT_CLIENT_ID`, `BOLT_CLIENT_SECRET`, and `BOLT_ENVIRONMENT` env vars (eliminating browser CORS errors and keeping secrets off the client).
+    - Updated `src/services/boltDeliveryService.js` to route all browser calls through `/api/bolt`, removed legacy hardcoded credentials, and automatically ignored revoked legacy cached keys in `localStorage`.
+    - Updated local `.env` and `mobile/.env` with renewed Bolt Ride Booker credentials and verified full 6-step Sandbox dispatch flow (`200 OK` across OAuth, Sandbox Session, Estimate, Create Ride, State Advance, and Ride Details).
