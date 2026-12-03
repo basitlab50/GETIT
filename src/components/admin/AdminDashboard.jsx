@@ -1173,11 +1173,11 @@ export default function AdminDashboard() {
   };
 
   const handleRemoveManagerToArchive = (mgr) => {
-    if (!mgr?.staffId) return;
+    if (!mgr?.staffId) return false;
     const confirmed = window.confirm(
       `Remove Regional Manager "${mgr.fullName}" (${mgr.staffId}) from the active system?\n\nTheir complete record will be moved to the Deleted Accounts Archive (not permanently lost), and they will immediately lose login access until restored by an administrator.`
     );
-    if (!confirmed) return;
+    if (!confirmed) return false;
 
     const targetKey = String(mgr.staffId).toUpperCase();
     const matchedStaff = staffAccounts.find((s) => String(s.staffId || '').toUpperCase() === targetKey) || null;
@@ -1233,6 +1233,7 @@ export default function AdminDashboard() {
         'info'
       );
     }
+    return true;
   };
 
   const handleRemoveAgentToArchive = (agent) => {
@@ -11785,7 +11786,24 @@ export default function AdminDashboard() {
       ? pendingStores
       : territoryStores;
 
-    const isCeoSurveillance = activeStaff.roleTier === 'CEO';
+    const isCeoSurveillance = activeStaff.roleTier === 'CEO' || activeStaff.roleTier === 'SUPER_ADMIN';
+    const matchedMgrStaff = staffAccounts.find(
+      (s) => String(s.staffId || '').toUpperCase() === String(activeMgr.staffId || '').toUpperCase()
+    );
+    const isActiveMgrRestricted = ['RESTRICTED', 'SUSPENDED', 'INACTIVE', 'DEACTIVATED'].includes(
+      String(activeMgr.status || matchedMgrStaff?.status || 'ACTIVE').toUpperCase()
+    );
+    const mgrEmail = activeMgr.email || matchedMgrStaff?.email || 'Not set';
+    const mgrTypeLabel = matchedMgrStaff?.position || activeMgr.roleTitle || 'Regional Territory Manager';
+    const mgrRecentActivity = (auditLogs || []).filter((l) => {
+      const idStr = String(activeMgr.staffId || '').toUpperCase();
+      const nameStr = String(activeMgr.fullName || '').toLowerCase();
+      return (
+        String(l.staffId || '').toUpperCase() === idStr ||
+        String(l.targetEntity || '').toUpperCase().includes(idStr) ||
+        (nameStr && String(l.reason || '').toLowerCase().includes(nameStr))
+      );
+    });
 
     return (
       <div style={{ minHeight: '100vh', background: '#F8FAF9', display: 'flex', flexDirection: 'column', color: BRAND.textHeading, fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif" }}>
@@ -11981,7 +11999,198 @@ export default function AdminDashboard() {
         </div>
 
         {/* MAIN MANAGER WORKSPACE BODY */}
-        <main style={{ flex: 1, padding: '24px 28px', maxWidth: '1440px', width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
+        <main style={{ flex: 1, padding: windowWidth < 768 ? '16px 14px' : '24px 28px', maxWidth: '1440px', width: '100%', margin: '0 auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {/* RESPONSIVE MANAGER PROFILE, PERFORMANCE & LIVE ACTIVITY OVERVIEW */}
+          <section
+            style={{
+              ...whiteCardStyle,
+              padding: windowWidth < 768 ? '16px' : '20px 24px',
+              borderTop: `4px solid ${isActiveMgrRestricted ? '#DC2626' : '#0F766E'}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                <div
+                  style={{
+                    width: '52px',
+                    height: '52px',
+                    borderRadius: '14px',
+                    background: isActiveMgrRestricted ? '#FEE2E2' : 'linear-gradient(135deg, #0F766E 0%, #0D9488 100%)',
+                    color: isActiveMgrRestricted ? '#B91C1C' : '#FFFFFF',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '22px',
+                    fontWeight: 900,
+                    flexShrink: 0,
+                  }}
+                >
+                  {(activeMgr.fullName || 'M').charAt(0).toUpperCase()}
+                </div>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <h2 style={{ fontSize: windowWidth < 768 ? '17px' : '20px', fontWeight: 900, margin: 0, color: BRAND.textHeading }}>
+                      {activeMgr.fullName}
+                    </h2>
+                    <span
+                      style={{
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        background: isActiveMgrRestricted ? '#FEE2E2' : '#DCFCE7',
+                        color: isActiveMgrRestricted ? '#B91C1C' : '#15803D',
+                      }}
+                    >
+                      {isActiveMgrRestricted ? '🚫 RESTRICTED' : '● ACTIVE'}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        background: '#CCFBF1',
+                        color: '#0F766E',
+                      }}
+                    >
+                      {mgrTypeLabel}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', marginTop: '6px', fontSize: '12px', color: BRAND.textSubtle }}>
+                    <span>🆔 <strong>{activeMgr.staffId}</strong></span>
+                    <span>📧 <strong>{mgrEmail}</strong></span>
+                    <span>📞 <strong>{activeMgr.phone || '—'}</strong></span>
+                    <span>📍 <strong>{activeMgr.territoryName}</strong> ({activeMgr.assignedDistricts})</span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuditingStaffMember(activeMgr);
+                  setStaffAuditModalOpen(true);
+                }}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  background: '#FEF3C7',
+                  border: '1px solid #FDE68A',
+                  color: '#78350F',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                📜 Full Activity Trail ({mgrRecentActivity.length})
+              </button>
+            </div>
+
+            {/* 4 Responsive Interactive KPI Tiles */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '12px' }}>
+              <div
+                onClick={() => setManagerActiveTab('AGENTS')}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: managerActiveTab === 'AGENTS' ? '#EEF2FF' : '#F8FAF9',
+                  border: managerActiveTab === 'AGENTS' ? '1.5px solid #6366F1' : `1px solid ${BRAND.cardBorder}`,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#4338CA' }}>FIELD AGENTS UNDER MANAGER</div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: BRAND.textHeading, marginTop: '3px' }}>
+                  {territoryAgents.length} Agents
+                </div>
+                <div style={{ fontSize: '11px', color: '#4338CA', fontWeight: 700, marginTop: '2px' }}>Tap any agent below ➔</div>
+              </div>
+
+              <div
+                onClick={() => setManagerActiveTab('SHOPS')}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: managerActiveTab === 'SHOPS' ? '#ECFDF5' : '#F8FAF9',
+                  border: managerActiveTab === 'SHOPS' ? '1.5px solid #10B981' : `1px solid ${BRAND.cardBorder}`,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#15803D' }}>STORES ONBOARDED</div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: BRAND.textHeading, marginTop: '3px' }}>
+                  {territoryStores.length} Stores
+                </div>
+                <div style={{ fontSize: '11px', color: BRAND.textMuted, marginTop: '2px' }}>
+                  ✅ {rightStores.length} Right • ⏳ {pendingStores.length} Pending
+                </div>
+              </div>
+
+              <div
+                onClick={() => setManagerActiveTab('FLOAT')}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: managerActiveTab === 'FLOAT' ? '#FEF3C7' : '#F8FAF9',
+                  border: managerActiveTab === 'FLOAT' ? '1.5px solid #F59E0B' : `1px solid ${BRAND.cardBorder}`,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#B45309' }}>COMMISSION FLOAT EARNED</div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: '#15803D', marginTop: '3px' }}>
+                  ₦{territoryFloat.toLocaleString()}
+                </div>
+                <div style={{ fontSize: '11px', color: BRAND.textMuted, marginTop: '2px' }}>Verified shops settlement</div>
+              </div>
+
+              <div
+                onClick={() => setManagerActiveTab('ORDERS')}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: managerActiveTab === 'ORDERS' ? '#F0FDFA' : '#F8FAF9',
+                  border: managerActiveTab === 'ORDERS' ? '1.5px solid #0F766E' : `1px solid ${BRAND.cardBorder}`,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#0F766E' }}>TERRITORY ORDERS</div>
+                <div style={{ fontSize: '20px', fontWeight: 900, color: BRAND.textHeading, marginTop: '3px' }}>
+                  {territoryOrders.length} Orders
+                </div>
+                <div style={{ fontSize: '11px', color: BRAND.textMuted, marginTop: '2px' }}>Live store fulfilment</div>
+              </div>
+            </div>
+
+            {/* Live Manager Activity Preview Strip */}
+            <div style={{ background: '#F8FAFC', borderRadius: '10px', padding: '10px 14px', border: `1px solid ${BRAND.cardBorderSubtle}` }}>
+              <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '6px' }}>
+                ⚡ RECENT LIVE ACTIVITY BY {String(activeMgr.fullName || '').toUpperCase()}
+              </div>
+              {mgrRecentActivity.length === 0 ? (
+                <div style={{ fontSize: '12px', color: BRAND.textMuted }}>
+                  No recent actions logged yet. Agent onboarding, shop audits, and approvals by this manager appear here automatically.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  {mgrRecentActivity.slice(0, 3).map((ev, i) => (
+                    <div key={ev.id || i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '11.5px' }}>
+                      <span style={{ color: BRAND.textHeading, fontWeight: 700 }}>
+                        • {ev.actionType || 'ACTION'}: <span style={{ fontWeight: 500, color: BRAND.textSubtle }}>{ev.targetEntity || ev.reason}</span>
+                      </span>
+                      <span style={{ fontSize: '10.5px', color: BRAND.textMuted }}>{ev.timestamp || 'Just now'}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
           {/* TAB 1: FIELD AGENTS ROSTER */}
           {managerActiveTab === 'AGENTS' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -12062,18 +12271,44 @@ export default function AdminDashboard() {
                   </button>
                 </div>
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(275px, 1fr))', gap: '16px' }}>
                   {territoryAgents.map((agent) => {
                     const agentStores = unifiedStores.filter(s => s.agentStaffId === agent.agentStaffId);
                     const agentRight = agentStores.filter(s => shopAuditDecisions[s.id]?.status === 'APPROVED').length;
                     const agentWrong = agentStores.filter(s => shopAuditDecisions[s.id]?.status === 'FLAGGED_WRONG').length;
                     const agentPending = agentStores.filter(s => !shopAuditDecisions[s.id]).length;
                     const target = agent.monthlyTargetStores || 25;
+                    const agentRate = agent.commissionPerStore || 5000;
+                    const agentEarned = (agentStores.length || agent.totalOnboarded || 0) * agentRate;
                     const isDeactivated = ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED', 'INACTIVE'].includes(String(agent.status || 'ACTIVE').toUpperCase());
 
                     return (
                       <div
                         key={agent.id || agent.agentStaffId}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          setActiveAgentMobileId(agent.agentStaffId);
+                          setActiveRoleMode('AGENT');
+                          setActiveDashboardId('field_agent_mobile');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setActiveAgentMobileId(agent.agentStaffId);
+                            setActiveRoleMode('AGENT');
+                            setActiveDashboardId('field_agent_mobile');
+                          }
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.transform = 'translateY(-3px)';
+                          e.currentTarget.style.boxShadow = '0 10px 24px rgba(29, 78, 216, 0.14)';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.transform = 'translateY(0)';
+                          e.currentTarget.style.boxShadow = BRAND.cardShadow;
+                        }}
+                        title={`Tap to open ${agent.fullName}'s Field Agent view, onboarded shops, and earnings`}
                         style={{
                           ...whiteCardStyle,
                           padding: '20px',
@@ -12082,10 +12317,12 @@ export default function AdminDashboard() {
                           flexDirection: 'column',
                           justifyContent: 'space-between',
                           gap: '14px',
+                          cursor: 'pointer',
+                          transition: 'all 0.18s ease',
                         }}
                       >
                         <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
                             <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', background: isDeactivated ? '#FEE2E2' : '#DCFCE7', color: isDeactivated ? '#B91C1C' : '#15803D' }}>
                               {isDeactivated ? '🚫 RESTRICTED' : '● ACTIVE AGENT'}
                             </span>
@@ -12094,15 +12331,32 @@ export default function AdminDashboard() {
                             </span>
                           </div>
 
-                          <h3 style={{ fontSize: '16px', fontWeight: 900, color: BRAND.textHeading, margin: '10px 0 2px' }}>
-                            {agent.fullName}
+                          <h3 style={{ fontSize: '16px', fontWeight: 900, color: BRAND.textHeading, margin: '10px 0 2px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <span>{agent.fullName}</span>
+                            <span style={{ fontSize: '12px', color: '#1D4ED8', fontWeight: 800 }}>Open ➔</span>
                           </h3>
                           <div style={{ fontSize: '11.5px', color: BRAND.textMuted }}>
                             📞 {agent.phone} • Districts: {agent.assignedDistricts || activeMgr.assignedDistricts}
                           </div>
 
+                          {/* Shops & Commission Summary Strip */}
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '12px' }}>
+                            <div style={{ padding: '8px 10px', borderRadius: '8px', background: '#F0FDFA', border: '1px solid #CCFBF1' }}>
+                              <div style={{ fontSize: '10px', fontWeight: 800, color: '#0F766E' }}>SHOPS ONBOARDED</div>
+                              <div style={{ fontSize: '15px', fontWeight: 900, color: BRAND.textHeading, marginTop: '2px' }}>
+                                {agentStores.length} Shops
+                              </div>
+                            </div>
+                            <div style={{ padding: '8px 10px', borderRadius: '8px', background: '#ECFDF5', border: '1px solid #A7F3D0' }}>
+                              <div style={{ fontSize: '10px', fontWeight: 800, color: '#15803D' }}>COMMISSION MADE</div>
+                              <div style={{ fontSize: '15px', fontWeight: 900, color: '#15803D', marginTop: '2px' }}>
+                                ₦{agentEarned.toLocaleString()}
+                              </div>
+                            </div>
+                          </div>
+
                           {/* Progress toward monthly target */}
-                          <div style={{ marginTop: '14px', background: '#F8FAF9', padding: '10px 12px', borderRadius: '10px', border: `1px solid ${BRAND.cardBorder}` }}>
+                          <div style={{ marginTop: '10px', background: '#F8FAF9', padding: '10px 12px', borderRadius: '10px', border: `1px solid ${BRAND.cardBorder}` }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', fontWeight: 700, marginBottom: '6px' }}>
                               <span>Monthly Target: {target} Shops</span>
                               <strong style={{ color: '#0F766E' }}>{agentStores.length} Onboarded</strong>
@@ -12125,7 +12379,8 @@ export default function AdminDashboard() {
                           <div style={{ display: 'flex', gap: '6px' }}>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setSelectedAgentDossier(agent);
                                 setAgentDossierTab('PROFILE');
                               }}
@@ -12145,7 +12400,8 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setSelectedAgentDossier(agent);
                                 setAgentDossierTab('LOGS');
                               }}
@@ -12165,7 +12421,8 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setActiveAgentMobileId(agent.agentStaffId);
                                 setActiveRoleMode('AGENT');
                                 setActiveDashboardId('field_agent_mobile');
@@ -12189,7 +12446,10 @@ export default function AdminDashboard() {
                           <div style={{ display: 'flex', gap: '6px' }}>
                             <button
                               type="button"
-                              onClick={() => handleToggleAgentStatus(agent.agentStaffId)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleAgentStatus(agent.agentStaffId);
+                              }}
                               style={{
                                 flex: 1,
                                 padding: '8px 10px',
@@ -12206,7 +12466,10 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleRemoveAgentToArchive(agent)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRemoveAgentToArchive(agent);
+                              }}
                               style={{
                                 flex: 1,
                                 padding: '8px 10px',
@@ -12539,6 +12802,91 @@ export default function AdminDashboard() {
               </div>
             </div>
           )}
+
+          {/* BOTTOM ADMINISTRATOR ACCOUNT GOVERNANCE CONTROLS (RESTRICT / REMOVE MANAGER) */}
+          {isCeoSurveillance && (
+            <section
+              style={{
+                ...whiteCardStyle,
+                marginTop: '12px',
+                background: '#FFFBFB',
+                border: '1.5px solid #FECACA',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '16px',
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '16px' }}>🛡️</span>
+                  <h3 style={{ fontSize: '15px', fontWeight: 900, color: '#991B1B', margin: 0 }}>
+                    Manager Account Access & Archive Controls
+                  </h3>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      background: isActiveMgrRestricted ? '#FEE2E2' : '#DCFCE7',
+                      color: isActiveMgrRestricted ? '#B91C1C' : '#15803D',
+                    }}
+                  >
+                    {isActiveMgrRestricted ? '🚫 CURRENTLY RESTRICTED' : '● CURRENTLY ACTIVE'}
+                  </span>
+                </div>
+                <p style={{ fontSize: '12px', color: '#64748B', margin: '5px 0 0', maxWidth: '640px', lineHeight: 1.5 }}>
+                  Restricting <strong>{activeMgr.fullName}</strong> immediately blocks login until unrestricted. Removing moves this manager into the <strong>Deleted Accounts Archive</strong> so records are never permanently lost and can be restored anytime.
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => handleToggleManagerRestriction(activeMgr)}
+                  style={{
+                    padding: '10px 16px',
+                    borderRadius: '9px',
+                    background: isActiveMgrRestricted ? '#DCFCE7' : '#FEF3C7',
+                    border: `1.5px solid ${isActiveMgrRestricted ? '#86EFAC' : '#F59E0B'}`,
+                    color: isActiveMgrRestricted ? '#15803D' : '#92400E',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {isActiveMgrRestricted ? '🔓 Unrestrict Account' : '🔒 Restrict Account'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const archived = handleRemoveManagerToArchive(activeMgr);
+                    if (archived) {
+                      setActiveRoleMode('CEO');
+                      setActiveEnteredManagerId(null);
+                      setActiveDashboardId('state_manager');
+                    }
+                  }}
+                  style={{
+                    padding: '10px 16px',
+                    borderRadius: '9px',
+                    background: '#DC2626',
+                    border: 'none',
+                    color: '#FFFFFF',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    boxShadow: '0 4px 12px rgba(220, 38, 38, 0.25)',
+                  }}
+                >
+                  🗑️ Remove Manager
+                </button>
+              </div>
+            </section>
+          )}
         </main>
 
         {renderStaffAuditModal()}
@@ -12561,18 +12909,36 @@ export default function AdminDashboard() {
     const rightStores = agentStores.filter(s => shopAuditDecisions[s.id]?.status === 'APPROVED');
     const agentFloat = rightStores.length * 5000;
     const isFrameMode = !isPhoneScreen && agentMobileViewMode === 'FRAME';
-    const isCeoSurveillance = activeStaff.roleTier === 'CEO';
+    const isCeoSurveillance = activeStaff.roleTier === 'CEO' || activeStaff.roleTier === 'SUPER_ADMIN';
 
     return (
       <div style={{ minHeight: '100vh', background: '#0F172A', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: isPhoneScreen ? 'flex-start' : 'center', padding: isPhoneScreen ? 0 : '20px 10px', fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif" }}>
-        {/* Top Control Bar on Desktop */}
+        {/* Top Control Bar on Desktop & Return Navigation */}
         {!isPhoneScreen && (
-          <div style={{ width: '100%', maxWidth: isFrameMode ? '430px' : '100%', padding: '12px 18px', marginBottom: '14px', background: '#1E293B', borderRadius: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#FFFFFF', boxSizing: 'border-box' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ width: '100%', maxWidth: isFrameMode ? '520px' : '100%', padding: '12px 18px', marginBottom: '14px', background: '#1E293B', borderRadius: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', color: '#FFFFFF', boxSizing: 'border-box' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '18px' }}>📱</span>
-              <span style={{ fontSize: '12.5px', fontWeight: 800 }}>Field Agent Mobile Portal</span>
+              <span style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                {activeAgent ? `${activeAgent.fullName} (${activeAgent.agentStaffId})` : 'Field Agent Mobile Portal'}
+              </span>
+              {activeAgent && (
+                <span style={{ fontSize: '11px', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', background: '#065F46', color: '#A7F3D0' }}>
+                  🏪 {agentStores.length} Shops • ₦{(agentStores.length * (activeAgent.commissionPerStore || 5000)).toLocaleString()} Earned
+                </span>
+              )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {activeEnteredManagerId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveRoleMode('MANAGER');
+                  }}
+                  style={{ padding: '6px 12px', borderRadius: '6px', background: '#0F766E', border: 'none', color: '#FFFFFF', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}
+                >
+                  ← Back to Manager
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setAgentMobileViewMode(agentMobileViewMode === 'FRAME' ? 'FULL' : 'FRAME')}
@@ -23727,7 +24093,7 @@ export default function AdminDashboard() {
               </button>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '16px' }}>
               {regionalManagersList.map((mgr) => {
               const territoryAgents = regionalAgentsList.filter(a => a.managerId === mgr.staffId || a.territoryId === mgr.territoryId);
               const mgrAgentIds = territoryAgents.map(a => a.agentStaffId).filter(Boolean);
@@ -23736,6 +24102,30 @@ export default function AdminDashboard() {
               return (
                 <div
                   key={mgr.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setActiveEnteredManagerId(mgr.staffId);
+                    setActiveRoleMode('MANAGER');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setActiveEnteredManagerId(mgr.staffId);
+                      setActiveRoleMode('MANAGER');
+                    }
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.transform = 'translateY(-3px)';
+                    e.currentTarget.style.boxShadow = '0 10px 24px rgba(15, 118, 110, 0.14)';
+                    e.currentTarget.style.borderColor = isMgrRestricted ? '#EF4444' : '#0F766E';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.transform = 'translateY(0)';
+                    e.currentTarget.style.boxShadow = '0 2px 8px rgba(0,0,0,0.03)';
+                    e.currentTarget.style.borderColor = isMgrRestricted ? '#FCA5A5' : BRAND.cardBorder;
+                  }}
+                  title={`Click anywhere to open ${mgr.fullName}'s Manager Dashboard`}
                   style={{
                     padding: '20px',
                     borderRadius: '16px',
@@ -23746,10 +24136,12 @@ export default function AdminDashboard() {
                     justifyContent: 'space-between',
                     gap: '14px',
                     boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
+                    cursor: 'pointer',
+                    transition: 'all 0.18s ease',
                   }}
                 >
                   <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '999px', background: '#CCFBF1', color: '#0F766E' }}>
                         {mgr.territoryName}
                       </span>
@@ -23786,12 +24178,11 @@ export default function AdminDashboard() {
                     </div>
                   </div>
 
-
-
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setActiveEnteredManagerId(mgr.staffId);
                         setActiveRoleMode('MANAGER');
                       }}
@@ -23818,7 +24209,8 @@ export default function AdminDashboard() {
 
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setAuditingStaffMember(mgr);
                         setStaffAuditModalOpen(true);
                       }}
@@ -23840,43 +24232,6 @@ export default function AdminDashboard() {
                     >
                       <span>📜 View Live Activity Trail</span>
                     </button>
-
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleManagerRestriction(mgr)}
-                        style={{
-                          flex: 1,
-                          padding: '8px 10px',
-                          borderRadius: '8px',
-                          background: isMgrRestricted ? '#DCFCE7' : '#FEF3C7',
-                          border: `1px solid ${isMgrRestricted ? '#86EFAC' : '#FDE68A'}`,
-                          color: isMgrRestricted ? '#15803D' : '#92400E',
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {isMgrRestricted ? '🔓 Unrestrict Account' : '🔒 Restrict Account'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveManagerToArchive(mgr)}
-                        style={{
-                          flex: 1,
-                          padding: '8px 10px',
-                          borderRadius: '8px',
-                          background: '#FEE2E2',
-                          border: '1px solid #FCA5A5',
-                          color: '#B91C1C',
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        🗑️ Remove Manager
-                      </button>
-                    </div>
                   </div>
                 </div>
               );
