@@ -1511,6 +1511,77 @@ export default function AdminDashboard() {
     if (notify) notify('Application Rejected', `${agent?.fullName || agentStaffId} candidate was rejected.`, 'info');
   };
 
+  const sendStaffWelcomeCredentialsEmail = async ({
+    fullName,
+    email,
+    staffId,
+    password,
+    roleLabel = 'Regional Operations Manager',
+    territoryName = 'Nigeria',
+  }) => {
+    const cleanEmail = String(email || '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.endsWith('@getit.ng') && cleanEmail.startsWith('mg-')) {
+      return { skipped: true };
+    }
+    const portalUrl = 'https://admin.getitng.com';
+    const subject = `Welcome to GETIT Nigeria — Your ${roleLabel} Login Credentials (${staffId})`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background:#F1F5F9; padding:28px 16px;">
+        <div style="max-width:600px; margin:0 auto; background:#FFFFFF; border-radius:16px; overflow:hidden; border:1px solid #E2E8F0; box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+          <div style="background:linear-gradient(135deg, #042F2E 0%, #0F766E 100%); padding:26px 28px; color:#FFFFFF;">
+            <div style="font-size:11px; font-weight:800; letter-spacing:1.4px; color:#5EEAD4; text-transform:uppercase;">GETIT NIGERIA • OFFICIAL APPOINTMENT & PORTAL ACCESS</div>
+            <h1 style="margin:6px 0 0 0; font-size:21px; font-weight:900;">Welcome aboard, ${String(fullName || 'Partner').replace(/</g, '&lt;')}!</h1>
+          </div>
+          <div style="padding:26px 28px; color:#1E293B; font-size:14.5px; line-height:1.65;">
+            <p style="margin:0 0 14px 0;">Congratulations! You have been officially appointed as <strong>${String(roleLabel).replace(/</g, '&lt;')}</strong> for <strong>${String(territoryName).replace(/</g, '&lt;')}</strong> on the GETIT Nigeria platform.</p>
+            <div style="background:#F0FDFA; border:1.5px solid #0D9488; border-radius:12px; padding:18px 20px; margin:18px 0;">
+              <div style="font-size:11px; font-weight:900; color:#0F766E; letter-spacing:0.8px; text-transform:uppercase; margin-bottom:10px;">Your Official Portal Login Credentials</div>
+              <table style="width:100%; border-collapse:collapse; font-size:14px;">
+                <tr><td style="padding:5px 0; color:#475569; width:140px;"><strong>Full Name:</strong></td><td style="padding:5px 0; color:#0F172A; font-weight:700;">${String(fullName || '').replace(/</g, '&lt;')}</td></tr>
+                <tr><td style="padding:5px 0; color:#475569;"><strong>Portal Link:</strong></td><td style="padding:5px 0;"><a href="${portalUrl}" style="color:#0F766E; font-weight:800;">${portalUrl}</a></td></tr>
+                <tr><td style="padding:5px 0; color:#475569;"><strong>Login ID / Code:</strong></td><td style="padding:5px 0; color:#042F2E; font-weight:900; font-family:monospace; font-size:15px;">${String(staffId).replace(/</g, '&lt;')}</td></tr>
+                <tr><td style="padding:5px 0; color:#475569;"><strong>Password:</strong></td><td style="padding:5px 0; color:#042F2E; font-weight:900; font-family:monospace; font-size:15px;">${String(password).replace(/</g, '&lt;')}</td></tr>
+                <tr><td style="padding:5px 0; color:#475569;"><strong>Territory:</strong></td><td style="padding:5px 0; color:#0F172A; font-weight:700;">${String(territoryName).replace(/</g, '&lt;')}</td></tr>
+              </table>
+            </div>
+            <div style="text-align:center; margin:22px 0;">
+              <a href="${portalUrl}" style="display:inline-block; background:#042F2E; color:#FFFFFF; text-decoration:none; padding:13px 28px; border-radius:10px; font-weight:800; font-size:14.5px;">👉 Open GETIT Admin Portal</a>
+            </div>
+            <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:14px 16px; font-size:13px; color:#334155;">
+              <strong>How to Sign In:</strong>
+              <ol style="margin:6px 0 0 18px; padding:0;">
+                <li>Visit <a href="${portalUrl}" style="color:#0F766E; font-weight:700;">${portalUrl}</a> on your phone or laptop.</li>
+                <li>Enter your <strong>Login ID / Code</strong> (<code>${String(staffId).replace(/</g, '&lt;')}</code>) or your email address.</li>
+                <li>Enter your <strong>Password</strong> above and click <strong>Sign In to Authorized Portal</strong>.</li>
+              </ol>
+            </div>
+            <p style="margin:16px 0 0 0; font-size:12.5px; color:#64748B;">Please keep your credentials strictly confidential. Your unique code (<strong>${String(staffId).replace(/</g, '&lt;')}</strong>) is also your official referral attribution code.</p>
+          </div>
+          <div style="padding:14px 28px; background:#F8FAFC; border-top:1px solid #E2E8F0; font-size:11.5px; color:#64748B;">
+            GETIT Nigeria Executive Operations Desk • careers@getitng.com
+          </div>
+        </div>
+      </div>`;
+
+    try {
+      const res = await fetch('/api/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: 'GETIT Careers <careers@getitng.com>',
+          to: [cleanEmail],
+          subject,
+          html,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    } catch (err) {
+      console.warn('Welcome credentials email notice:', err);
+      return { ok: false, error: err?.message };
+    }
+  };
+
   const handleSaveNewManager = (e) => {
     e?.preventDefault?.();
     if (!newManagerForm.fullName.trim()) {
@@ -1570,7 +1641,7 @@ export default function AdminDashboard() {
           roleTier: 'REGIONAL_MANAGER',
           email: newMgr.email,
           phone: newMgr.phone,
-          password: 'manager2026',
+          password: uniqueMgrPwd,
           managerStaffId: 'GET-001',
           status: 'active',
           territoryScope: { countries: ['NG'], states: [newMgr.territoryName], districts: ['ALL'] },
@@ -1585,6 +1656,18 @@ export default function AdminDashboard() {
         }
       ];
     });
+    sendStaffWelcomeCredentialsEmail({
+      fullName: newMgr.fullName,
+      email: newMgr.email,
+      staffId: newMgr.staffId,
+      password: uniqueMgrPwd,
+      roleLabel: 'Regional Operations Manager',
+      territoryName: newMgr.territoryName,
+    }).then((res) => {
+      if (res?.ok && notify) {
+        notify('Login Credentials Emailed', `Sent ${newMgr.staffId} login credentials & portal link to ${newMgr.email}.`, 'success');
+      }
+    });
     recordAudit({
       module: 'Regional Governance',
       actionType: 'APPOINT_REGIONAL_MANAGER',
@@ -1593,7 +1676,7 @@ export default function AdminDashboard() {
       newValue: newMgr.title,
       reason: `Appointed by ${activeStaff.fullName}`,
     });
-    if (notify) notify('Regional Manager Appointed', `${newMgr.fullName} appointed as ${newMgr.title}`, 'success');
+    if (notify) notify('Regional Manager Appointed', `${newMgr.fullName} (${newMgr.staffId}) appointed — credentials emailing to ${newMgr.email}`, 'success');
     setNewManagerModalOpen(false);
   };
 
@@ -5890,6 +5973,14 @@ export default function AdminDashboard() {
         type: 'APPROVED_ONBOARDED',
         application: updatedApp,
         assignedStaffId: newMgr.staffId,
+      }).catch(() => {});
+      sendStaffWelcomeCredentialsEmail({
+        fullName: newMgr.fullName,
+        email: newMgr.email,
+        staffId: newMgr.staffId,
+        password: uniqueMgrPwd,
+        roleLabel: 'Regional Operations Manager',
+        territoryName: territoryLabel,
       }).catch(() => {});
     } else {
       if (nextStatus === 'SHORTLISTED') {
