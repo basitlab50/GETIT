@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Mail, Send, CheckCircle2, AlertTriangle, X } from 'lucide-react';
+import { getGatewayConfig } from '../../services/otpDispatchService';
 
 const DEFAULT_SUBJECT = 'Congratulations! Selected for GETIT Virtual 1-on-1 Interview (Dec 2–4)';
 const DEFAULT_BODY = `Dear {{name}},
@@ -94,10 +95,12 @@ export default function StandbyEmailBlastModal({
     const personalizedBody = bodyTemplate.replace(/\{\{\s*name\s*\}\}/gi, cleanName);
     const html = buildBrandedHtml(personalizedBody, subject);
 
+    const gw = getGatewayConfig();
     const res = await fetch('/api/send-email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        apiKey: gw?.resendApiKey || undefined,
         from: 'GETIT Careers <careers@getitng.com>',
         to: [to.trim()],
         subject: subject.trim() || DEFAULT_SUBJECT,
