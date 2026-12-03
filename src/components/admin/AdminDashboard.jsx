@@ -6,6 +6,7 @@ import StandbyEmailBlastModal from './StandbyEmailBlastModal';
 import DeletedAccountsArchiveView from './DeletedAccountsArchiveView';
 import RegisteredDirectoryView from './RegisteredDirectoryView';
 import ManagerDetailsModal from './ManagerDetailsModal';
+import FieldAgentPortalView from './FieldAgentPortalView';
 import {
   extractStateCode,
   generatePartnerCode,
@@ -4965,6 +4966,7 @@ export default function AdminDashboard() {
 
     // Strict Role-Based Portal Isolation Routing
     const roleTier = target.roleTier || '';
+    const idUp = String(target.staffId || '').toUpperCase();
     const dept = (target.department || '').toLowerCase();
     const pos = (target.position || '').toLowerCase();
     const title = (target.title || '').toLowerCase();
@@ -4974,8 +4976,18 @@ export default function AdminDashboard() {
       setActiveDashboardId('ceo_dashboard');
       setActiveEnteredManagerId(null);
     } else if (
+      roleTier === 'FIELD_AGENT' ||
+      idUp.startsWith('AG-') ||
+      pos.includes('field agent') ||
+      pos.includes('acquisition agent')
+    ) {
+      setActiveRoleMode('AGENT');
+      setActiveAgentMobileId(target.staffId);
+      setActiveEnteredManagerId(null);
+    } else if (
       roleTier === 'REGIONAL_MANAGER' ||
       roleTier === 'STATE_MANAGER' ||
+      idUp.startsWith('MG-') ||
       pos.includes('manager') ||
       title.includes('manager') ||
       dept.includes('regional')
@@ -4985,9 +4997,6 @@ export default function AdminDashboard() {
     } else if (roleTier === 'FINANCE' || dept.includes('finance') || pos.includes('finance')) {
       setActiveRoleMode('FINANCE');
       setActiveDashboardId('finance_dashboard');
-    } else if (roleTier === 'FIELD_AGENT' || pos.includes('field agent') || dept.includes('field')) {
-      setActiveRoleMode('AGENT');
-      setActiveAgentMobileId(target.staffId);
     } else {
       setActiveRoleMode('STAFF');
       setActiveDashboardId(target.permissions ? Object.keys(target.permissions)[0] : 'ongoing_orders');
@@ -12968,9 +12977,96 @@ export default function AdminDashboard() {
   }
 
   // =========================================================================
-  // DEDICATED PORTAL: FIELD AGENT MOBILE PORTAL (STRICTLY ISOLATED, NO SIDEBAR)
+  // DEDICATED PORTAL: FIELD AGENT MOBILE PORTAL (STRICTLY ISOLATED, PHONE-FIRST)
   // =========================================================================
   if (activeRoleMode === 'AGENT') {
+    const matchedFromAgents = (regionalAgentsList || []).find(
+      (a) => String(a.agentStaffId || '').toUpperCase() === String(activeAgentMobileId || '').toUpperCase()
+    );
+    const matchedFromStaff = (staffAccounts || []).find(
+      (s) => String(s.staffId || '').toUpperCase() === String(activeAgentMobileId || activeStaff?.staffId || '').toUpperCase()
+    );
+    const activeAgent = matchedFromAgents || (matchedFromStaff ? {
+      agentStaffId: matchedFromStaff.staffId,
+      fullName: matchedFromStaff.fullName,
+      email: matchedFromStaff.email,
+      phone: matchedFromStaff.phone,
+      managerId: matchedFromStaff.managerStaffId,
+      managerName: matchedFromStaff.managerName || 'Regional Manager',
+      territoryName: matchedFromStaff.territoryName || 'Field Territory',
+      assignedDistricts: matchedFromStaff.assignedDistricts || 'Assigned Districts',
+      monthlyTargetStores: matchedFromStaff.monthlyTargetStores || 25,
+      commissionPerStore: matchedFromStaff.commissionPerStore || 5000,
+    } : regionalAgentsList[0] || null);
+
+    const isInspector =
+      activeStaff?.roleTier === 'CEO' ||
+      activeStaff?.roleTier === 'SUPER_ADMIN' ||
+      activeStaff?.roleTier === 'REGIONAL_MANAGER' ||
+      activeStaff?.roleTier === 'STATE_MANAGER';
+
+    return (
+      <FieldAgentPortalView
+        agent={activeAgent}
+        stores={unifiedStores}
+        shopAuditDecisions={shopAuditDecisions}
+        isInspectorMode={isInspector}
+        canReturnToManager={Boolean(activeEnteredManagerId)}
+        onReturnToManager={() => setActiveRoleMode('MANAGER')}
+        onExitToHQ={() => {
+          setActiveRoleMode('CEO');
+          setActiveDashboardId('ceo_dashboard');
+          setActiveEnteredManagerId(null);
+          setActiveAgentMobileId(null);
+        }}
+        onLogout={() => {
+          setIsStaffAuthenticated(false);
+          setActiveRoleMode('CEO');
+          setActiveAgentMobileId(null);
+          setActiveEnteredManagerId(null);
+        }}
+        onOnboardShop={(payload) => {
+          const newStoreId = `STR-AGT-${Date.now().toString().slice(-5)}`;
+          const newStoreObj = {
+            id: newStoreId,
+            name: payload.storeName,
+            category: payload.category,
+            ownerName: payload.ownerName,
+            phone: payload.ownerPhone,
+            address: payload.address,
+            district: payload.address,
+            agentStaffId: payload.agentStaffId,
+            agentName: payload.agentName,
+            salesCount: 0,
+            status: 'ACTIVE',
+            onboardedAt: new Date().toISOString(),
+          };
+          setMobileOnboardedStores((prev) => [newStoreObj, ...(Array.isArray(prev) ? prev : [])]);
+          setRegionalAgentsList((prev) =>
+            prev.map((a) =>
+              String(a.agentStaffId || '').toUpperCase() === String(payload.agentStaffId || '').toUpperCase()
+                ? { ...a, totalOnboarded: (a.totalOnboarded || 0) + 1 }
+                : a
+            )
+          );
+          recordAudit({
+            module: 'Field Agent Portal',
+            actionType: 'AGENT_ONBOARD_SHOP',
+            targetEntity: `${payload.storeName} (${payload.address})`,
+            previousValue: 'Unregistered',
+            newValue: `Onboarded by ${payload.agentName} (${payload.agentStaffId})`,
+            reason: `Shop onboarded from Field Agent Portal`,
+          });
+          if (notify) {
+            notify('Shop Onboarded', `${payload.storeName} added under ${payload.agentStaffId}.`, 'success');
+          }
+        }}
+      />
+    );
+  }
+
+  // Legacy block guard (unreachable when AGENT returns above)
+  if (false && activeRoleMode === 'AGENT') {
     const hasAgents = regionalAgentsList && regionalAgentsList.length > 0;
     const activeAgent = hasAgents
       ? (regionalAgentsList.find(a => a.agentStaffId === activeAgentMobileId) || regionalAgentsList[0])
