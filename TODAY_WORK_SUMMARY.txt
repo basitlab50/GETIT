@@ -1617,3 +1617,8 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
 105. Fix Manager Dashboard Agent Onboarding Crash & Supabase Hydration for Managers/Agents
     - Fixed `ReferenceError: renderRecruitAgentModal is not defined` (and removed undefined `renderNewManagerModal` call) when clicking `+ Recruit Field Agent` inside a Regional Manager's Dashboard by implementing the shared `renderRecruitAgentModal()` helper (including Agent Email field for automatic credentials email).
     - Added automatic Supabase `staff_accounts` hydration into `regionalManagersList` and `regionalAgentsList` on load, and persisted every newly onboarded Field Agent into `staffAccounts` (→ Supabase `staff_accounts`) so all created Managers (`MG-ABJ-002`..`MG-ABJ-005`) and Field Agents immediately restore and never disappear on page reload or across devices.
+
+106. Clickable Regional Manager Boxes → Instant Full Details & Login Credentials Modal
+    - Created `src/components/admin/ManagerDetailsModal.jsx` so clicking anywhere on a Regional Manager card opens their complete dossier right away without leaving HQ or entering the Manager Dashboard.
+    - Displays full Manager Contact & Login Credentials (Staff ID / Referral Code, Show/Hide Password, 1-click Copy All Login Info, Email, Phone, Territory & Districts), 4 KPI tiles (Field Agents Under Manager, Stores Brought In Directly by Manager, Stores Brought In by Agents Under Manager, Total Stores & Estimated Commission), clickable Field Agents list under the manager, recent activity summary, and Restrict/Remove/Activity Trail/Enter Dashboard controls.
+    - Kept only the two clean buttons (`Enter Dedicated Manager Dashboard` and `View Live Activity Trail`) on the outer Regional Manager directory cards.

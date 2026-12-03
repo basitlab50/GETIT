@@ -5,6 +5,7 @@ import ApplicantCvPreview from './ApplicantCvPreview';
 import StandbyEmailBlastModal from './StandbyEmailBlastModal';
 import DeletedAccountsArchiveView from './DeletedAccountsArchiveView';
 import RegisteredDirectoryView from './RegisteredDirectoryView';
+import ManagerDetailsModal from './ManagerDetailsModal';
 import {
   extractStateCode,
   generatePartnerCode,
@@ -526,6 +527,7 @@ export default function AdminDashboard() {
   const [registeredAppUsers, setRegisteredAppUsers] = useState([]);
   const [appActivityLogs, setAppActivityLogs] = useState([]);
   const [isLoadingRegisteredDirectory, setIsLoadingRegisteredDirectory] = useState(false);
+  const [selectedManagerDetailsId, setSelectedManagerDetailsId] = useState(null);
 
   const refreshRegisteredDirectory = async () => {
     setIsLoadingRegisteredDirectory(true);
@@ -12928,6 +12930,38 @@ export default function AdminDashboard() {
         {renderStaffAuditModal()}
         {renderFlagShopModal()}
         {renderAgentDossierModal()}
+{selectedManagerDetailsId && (() => {
+  const mgrObj = regionalManagersList.find((m) => String(m.staffId || '').toUpperCase() === String(selectedManagerDetailsId).toUpperCase());
+  if (!mgrObj) return null;
+  const staffRec = staffAccounts.find((s) => String(s.staffId || '').toUpperCase() === String(mgrObj.staffId || '').toUpperCase()) || null;
+  const mgrPwd = mgrObj.password || staffRec?.password || getPersonUniquePassword(mgrObj, 'MANAGER');
+  return (
+    <ManagerDetailsModal
+      manager={mgrObj}
+      staffRecord={staffRec}
+      password={mgrPwd}
+      agents={regionalAgentsList}
+      stores={unifiedStores}
+      activityLogs={auditLogs}
+      onClose={() => setSelectedManagerDetailsId(null)}
+      onEnterDashboard={(m) => {
+        setActiveEnteredManagerId(m.staffId);
+        setActiveRoleMode('MANAGER');
+      }}
+      onViewAuditTrail={(m) => {
+        setAuditingStaffMember(m);
+        setStaffAuditModalOpen(true);
+      }}
+      onSelectAgent={(ag) => {
+        setSelectedManagerDetailsId(null);
+        setSelectedAgentDossier(ag);
+        setAgentDossierTab('PROFILE');
+      }}
+      onToggleRestrict={(m) => handleToggleManagerRestriction(m)}
+      onRemoveManager={(m) => handleRemoveManagerToArchive(m)}
+    />
+  );
+})()}
         {recruitAgentModalOpen && renderRecruitAgentModal()}
       </div>
     );
@@ -24139,15 +24173,35 @@ export default function AdminDashboard() {
               </button>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(265px, 1fr))', gap: '16px' }}>
               {regionalManagersList.map((mgr) => {
               const territoryAgents = regionalAgentsList.filter(a => a.managerId === mgr.staffId || a.territoryId === mgr.territoryId);
               const mgrAgentIds = territoryAgents.map(a => a.agentStaffId).filter(Boolean);
-              const territoryStores = unifiedStores.filter(s => s.agentStaffId && !s.agentStaffId.startsWith('HQ-') && mgrAgentIds.includes(s.agentStaffId));
+              const territoryStores = unifiedStores.filter(s => s.agentStaffId && !s.agentStaffId.startsWith('HQ-') && (mgrAgentIds.includes(s.agentStaffId) || String(s.agentStaffId).toUpperCase() === String(mgr.staffId || '').toUpperCase()));
               const isMgrRestricted = ['RESTRICTED', 'SUSPENDED', 'INACTIVE', 'DEACTIVATED'].includes(String(mgr.status || 'ACTIVE').toUpperCase());
               return (
                 <div
                   key={mgr.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedManagerDetailsId(mgr.staffId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedManagerDetailsId(mgr.staffId);
+                    }
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.transform = 'translateY(-3px)';
+                    e.currentTarget.style.boxShadow = '0 10px 24px rgba(15, 118, 110, 0.14)';
+                    e.currentTarget.style.borderColor = isMgrRestricted ? '#EF4444' : '#0F766E';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.transform = 'translateY(0)';
+                    e.currentTarget.style.boxShadow = '0 2px 8px rgba(0,0,0,0.03)';
+                    e.currentTarget.style.borderColor = isMgrRestricted ? '#FCA5A5' : BRAND.cardBorder;
+                  }}
+                  title={`Click anywhere on this card to inspect ${mgr.fullName}'s login info, email, phone, agents, and store counts`}
                   style={{
                     padding: '20px',
                     borderRadius: '16px',
@@ -24158,10 +24212,12 @@ export default function AdminDashboard() {
                     justifyContent: 'space-between',
                     gap: '14px',
                     boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
+                    cursor: 'pointer',
+                    transition: 'all 0.18s ease',
                   }}
                 >
                   <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '999px', background: '#CCFBF1', color: '#0F766E' }}>
                         {mgr.territoryName}
                       </span>
@@ -24196,14 +24252,17 @@ export default function AdminDashboard() {
                         </div>
                       </div>
                     </div>
+
+                    <div style={{ marginTop: '10px', fontSize: '11px', fontWeight: 800, color: '#0F766E' }}>
+                      👆 Click box for full details, login info &amp; store breakdown
+                    </div>
                   </div>
-
-
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setActiveEnteredManagerId(mgr.staffId);
                         setActiveRoleMode('MANAGER');
                       }}
@@ -24230,7 +24289,8 @@ export default function AdminDashboard() {
 
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setAuditingStaffMember(mgr);
                         setStaffAuditModalOpen(true);
                       }}
@@ -24252,43 +24312,6 @@ export default function AdminDashboard() {
                     >
                       <span>📜 View Live Activity Trail</span>
                     </button>
-
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleManagerRestriction(mgr)}
-                        style={{
-                          flex: 1,
-                          padding: '8px 10px',
-                          borderRadius: '8px',
-                          background: isMgrRestricted ? '#DCFCE7' : '#FEF3C7',
-                          border: `1px solid ${isMgrRestricted ? '#86EFAC' : '#FDE68A'}`,
-                          color: isMgrRestricted ? '#15803D' : '#92400E',
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {isMgrRestricted ? '🔓 Unrestrict Account' : '🔒 Restrict Account'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveManagerToArchive(mgr)}
-                        style={{
-                          flex: 1,
-                          padding: '8px 10px',
-                          borderRadius: '8px',
-                          background: '#FEE2E2',
-                          border: '1px solid #FCA5A5',
-                          color: '#B91C1C',
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        🗑️ Remove Manager
-                      </button>
-                    </div>
                   </div>
                 </div>
               );
@@ -35913,6 +35936,38 @@ GETIT Dispatch & Customer Support Operations Desk`;
 {/* 6. FIELD AGENT DOSSIER & ONBOARDED SHOPS MODAL */}
 {/* ========================================================================= */}
 {renderAgentDossierModal()}
+{selectedManagerDetailsId && (() => {
+  const mgrObj = regionalManagersList.find((m) => String(m.staffId || '').toUpperCase() === String(selectedManagerDetailsId).toUpperCase());
+  if (!mgrObj) return null;
+  const staffRec = staffAccounts.find((s) => String(s.staffId || '').toUpperCase() === String(mgrObj.staffId || '').toUpperCase()) || null;
+  const mgrPwd = mgrObj.password || staffRec?.password || getPersonUniquePassword(mgrObj, 'MANAGER');
+  return (
+    <ManagerDetailsModal
+      manager={mgrObj}
+      staffRecord={staffRec}
+      password={mgrPwd}
+      agents={regionalAgentsList}
+      stores={unifiedStores}
+      activityLogs={auditLogs}
+      onClose={() => setSelectedManagerDetailsId(null)}
+      onEnterDashboard={(m) => {
+        setActiveEnteredManagerId(m.staffId);
+        setActiveRoleMode('MANAGER');
+      }}
+      onViewAuditTrail={(m) => {
+        setAuditingStaffMember(m);
+        setStaffAuditModalOpen(true);
+      }}
+      onSelectAgent={(ag) => {
+        setSelectedManagerDetailsId(null);
+        setSelectedAgentDossier(ag);
+        setAgentDossierTab('PROFILE');
+      }}
+      onToggleRestrict={(m) => handleToggleManagerRestriction(m)}
+      onRemoveManager={(m) => handleRemoveManagerToArchive(m)}
+    />
+  );
+})()}
 
 
 {/* ========================================================================= */}
