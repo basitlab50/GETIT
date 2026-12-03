@@ -44,7 +44,10 @@ export const DEFAULT_GATEWAY_CONFIG = {
   // Email Gateway
   emailProvider: 'resend', // 'resend' | 'sendgrid' | 'simulation'
   resendApiKey: (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_RESEND_API_KEY) || FALLBACK_RESEND_API_KEY,
-  resendFromEmail: (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_RESEND_FROM) || 'GETIT Security <onboarding@resend.dev>',
+  resendFromEmail:
+    (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_RESEND_FROM && !process.env.EXPO_PUBLIC_RESEND_FROM.includes('onboarding@resend.dev')
+      ? process.env.EXPO_PUBLIC_RESEND_FROM
+      : 'GETIT Security <security@getitng.com>'),
   sendgridApiKey: (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_SENDGRID_KEY) || '',
   sendgridFromEmail: (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_SENDGRID_FROM) || 'auth@getit.ng',
 
@@ -63,9 +66,14 @@ export async function getGatewayConfig() {
     const raw = await AsyncStorage.getItem(GATEWAY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const safeFrom =
+        parsed.resendFromEmail && !String(parsed.resendFromEmail).includes('onboarding@resend.dev')
+          ? parsed.resendFromEmail
+          : DEFAULT_GATEWAY_CONFIG.resendFromEmail;
       cachedGatewayConfig = {
         ...DEFAULT_GATEWAY_CONFIG,
         ...parsed,
+        resendFromEmail: safeFrom,
         resendApiKey: parsed.resendApiKey || (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_RESEND_API_KEY) || FALLBACK_RESEND_API_KEY,
       };
       return cachedGatewayConfig;
@@ -307,19 +315,23 @@ export async function sendEmailOtp({ email, code, recipientName = 'Valued User',
   // --- 1. RESEND (Modern Developer Standard) ---
   if ((config.emailProvider === 'resend' || !config.emailProvider) && activeResendKey) {
     try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${activeResendKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: config.resendFromEmail || 'GETIT Security <onboarding@resend.dev>',
-          to: [cleanEmail],
-          subject: subject,
-          html: htmlContent,
-        }),
-      });
+        const rawFrom = config.resendFromEmail || 'GETIT Security <security@getitng.com>';
+        const verifiedFrom = rawFrom.includes('onboarding@resend.dev')
+          ? 'GETIT Security <security@getitng.com>'
+          : rawFrom;
+        const response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${activeResendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: verifiedFrom,
+            to: [cleanEmail],
+            subject: subject,
+            html: htmlContent,
+          }),
+        });
 
       const data = await response.json().catch(() => ({}));
       if (response.ok && data.id) {
