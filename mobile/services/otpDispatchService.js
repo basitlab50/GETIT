@@ -413,3 +413,145 @@ export async function sendEmailOtp({ email, code, recipientName = 'Valued User',
   };
 }
 
+
+/**
+ * =========================================================================
+ * BRANDED WELCOME EMAIL ON SIGN UP (GMAIL / EMAIL INBOX)
+ * =========================================================================
+ * Sends a warm GETIT welcome message with quick app usage tips via verified
+ * getitng.com Resend domain (with fallback to /api/send-email proxy).
+ */
+export async function sendWelcomeSignupEmail({
+  email,
+  fullName = 'Valued Member',
+  role = 'buyer',
+  businessName = '',
+}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { success: false, error: 'Valid email address is required.' };
+  }
+
+  const config = await getGatewayConfig();
+  const activeResendKey =
+    config.resendApiKey ||
+    (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_RESEND_API_KEY) ||
+    FALLBACK_RESEND_API_KEY;
+
+  const isMerchant = role === 'seller';
+  const firstName = String(fullName || 'Friend').trim().split(' ')[0];
+  const subject = isMerchant
+    ? `Welcome to GETIT Merchants, ${businessName || firstName}! Your Store Is Ready`
+    : `Welcome to GETIT, ${firstName}! Here's How to Get Started`;
+
+  const tipsHtml = isMerchant
+    ? `
+      <li style="margin-bottom:10px;"><strong>Add Your Products:</strong> Open your Store Hub to upload items, prices, and clear photos so nearby shoppers can order immediately.</li>
+      <li style="margin-bottom:10px;"><strong>Accept Orders Fast:</strong> Tap <em>Accept Order</em> when an order rings in — GETIT automatically dispatches a Bolt courier for pickup.</li>
+      <li style="margin-bottom:10px;"><strong>Track Payouts & Growth:</strong> Monitor live sales, completed handovers, and settlements directly inside your Merchant dashboard.</li>
+      <li style="margin-bottom:0;"><strong>Need Help?</strong> Reach GETIT Merchant Support anytime from the app.</li>
+    `
+    : `
+      <li style="margin-bottom:10px;"><strong>Browse Verified Local Stores:</strong> Shop fresh groceries, pharmacies, supermarkets, and everyday essentials near you.</li>
+      <li style="margin-bottom:10px;"><strong>Track Deliveries Live:</strong> Once your store accepts an order, follow your Bolt rider in real time all the way to your gate.</li>
+      <li style="margin-bottom:10px;"><strong>Sign In Easily Anytime:</strong> Use instant <strong>Email OTP</strong> or your <strong>Phone Number + Password</strong> whenever you return.</li>
+      <li style="margin-bottom:0;"><strong>24/7 GETIT Care:</strong> Need help with an order? Tap Support inside the app and our team will assist immediately.</li>
+    `;
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      </head>
+      <body style="margin:0;padding:0;background-color:#F4F7F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F4F7F6;padding:32px 16px;">
+          <tr>
+            <td align="center">
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background-color:#FFFFFF;border-radius:18px;overflow:hidden;border:1px solid #E2E8F0;">
+                <tr>
+                  <td style="background:linear-gradient(135deg,#042F2E 0%,#0F766E 100%);padding:30px 28px;text-align:center;">
+                    <div style="font-size:28px;font-weight:900;color:#FFFFFF;letter-spacing:1.5px;">GETIT</div>
+                    <div style="font-size:12px;color:#99F6E4;font-weight:700;margin-top:4px;letter-spacing:0.6px;">FAST LOCAL SHOPPING &amp; DELIVERY</div>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:30px 28px;color:#0F172A;">
+                    <h1 style="margin:0 0 12px;font-size:22px;font-weight:900;color:#042F2E;">
+                      Welcome to GETIT, ${firstName}! 🎉
+                    </h1>
+                    <p style="margin:0 0 18px;font-size:14.5px;line-height:1.6;color:#334155;">
+                      We're excited to have you on board. Your GETIT ${isMerchant ? 'Merchant' : 'Shopper'} account is verified and ready to use.
+                    </p>
+                    <div style="background-color:#F0FDFA;border:1px solid #CCFBF1;border-radius:14px;padding:18px 20px;margin-bottom:20px;">
+                      <div style="font-size:12px;font-weight:900;color:#0F766E;text-transform:uppercase;letter-spacing:0.6px;margin-bottom:10px;">
+                        Quick Tips to Get Started
+                      </div>
+                      <ul style="margin:0;padding-left:18px;font-size:13.5px;line-height:1.55;color:#1E293B;">
+                        ${tipsHtml}
+                      </ul>
+                    </div>
+                    <p style="margin:0;font-size:13px;line-height:1.6;color:#64748B;">
+                      Thank you for choosing <strong>GETIT</strong>. Happy ${isMerchant ? 'selling' : 'shopping'}!
+                    </p>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="background-color:#F8FAFC;padding:16px 24px;text-align:center;border-top:1px solid #E2E8F0;font-size:11.5px;color:#94A3B8;">
+                    &copy; ${new Date().getFullYear()} GETIT Nigeria &bull; Verified Marketplace &amp; Instant Delivery
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </body>
+    </html>
+  `;
+
+  try {
+    if (activeResendKey) {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${activeResendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: 'GETIT Welcome <welcome@getitng.com>',
+          to: [cleanEmail],
+          subject,
+          html: htmlContent,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.id) {
+        return { success: true, provider: 'resend', messageId: data.id, email: cleanEmail };
+      }
+    }
+  } catch (err) {
+    console.warn('[Welcome Email] Direct Resend notice, trying GETIT server proxy:', err.message);
+  }
+
+  // Fallback to GETIT Vercel email proxy
+  try {
+    const proxyRes = await fetch('https://admin.getitng.com/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: 'GETIT Welcome <welcome@getitng.com>',
+        to: [cleanEmail],
+        subject,
+        html: htmlContent,
+      }),
+    });
+    const proxyData = await proxyRes.json().catch(() => ({}));
+    if (proxyRes.ok && proxyData.id) {
+      return { success: true, provider: 'getit-proxy', messageId: proxyData.id, email: cleanEmail };
+    }
+    return { success: false, error: proxyData.error || proxyData.message || 'Welcome email failed' };
+  } catch (proxyErr) {
+    return { success: false, error: proxyErr.message };
+  }
+}

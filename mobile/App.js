@@ -41,7 +41,7 @@ import {
   AudioModule,
 } from 'expo-audio';
 import { SAMPLE_BOLT_RIDERS, requestBoltDelivery } from './services/boltDeliveryService';
-import { sendSmsOtp, sendEmailOtp } from './services/otpDispatchService';
+import { sendSmsOtp, sendEmailOtp, sendWelcomeSignupEmail } from './services/otpDispatchService';
 import { NIGERIAN_GROCERIES_CATALOG } from './data/nigerianGroceriesCatalog';
 import { REAL_ROAD_LEGS, REAL_ROAD_POINTS, REAL_ROAD_WAYPOINTS } from './realRoadRouteData';
 import {
@@ -12733,32 +12733,29 @@ Support: help@getit.ng | Abuja, Nigeria`;
     const rawInput = authLoginInput.trim();
     if (!rawInput) {
       Alert.alert(
-        'Phone Number or Email Required',
-        'Please enter your registered mobile phone number or email address to receive your OTP verification code.'
+        'Email Address Required',
+        'Please enter your registered email address for instant OTP, or switch to "Sign in with Phone & Password".'
       );
       return;
     }
 
-    // Auto-detect channel: Phone vs Email
+    // Email uses instant OTP; Phone Number uses Password sign-in (no broken SMS sandbox)
     const isEmail = rawInput.includes('@') && rawInput.includes('.');
-    let channel = 'phone';
-    let targetIdentifier = rawInput;
+    if (!isEmail) {
+      setAuthMethod('password');
+      Alert.alert(
+        'Sign In With Password',
+        'Phone number sign-in uses your password. Please enter your password below to continue, or enter your Email address for instant OTP.'
+      );
+      return;
+    }
 
-    if (isEmail) {
-      channel = 'email';
-      targetIdentifier = rawInput.toLowerCase();
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(targetIdentifier)) {
-        Alert.alert('Invalid Email', 'Please enter a valid email address (e.g. user@getit.ng).');
-        return;
-      }
-    } else {
-      channel = 'phone';
-      const cleanDigits = rawInput.replace(/\D/g, '');
-      if (cleanDigits.length < 8) {
-        Alert.alert('Invalid Phone or Email', 'Please enter a valid Nigerian mobile phone number (e.g. 0802 345 6789) or email address.');
-        return;
-      }
+    const channel = 'email';
+    const targetIdentifier = rawInput.toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(targetIdentifier)) {
+      Alert.alert('Invalid Email', 'Please enter a valid email address (e.g. fatima@gmail.com).');
+      return;
     }
 
     authSubmitLockRef.current = true;
@@ -12860,26 +12857,14 @@ Support: help@getit.ng | Abuja, Nigeria`;
       Alert.alert('Full Name Required', 'Please enter your full name to register.');
       return;
     }
-    if (!phone && !email) {
-      Alert.alert('Contact Required', 'Please provide either a mobile phone number or email address to verify your account.');
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!email || !emailRegex.test(email.toLowerCase())) {
+      Alert.alert('Email Required', 'Please enter a valid email address (e.g. name@gmail.com) so we can verify your account and send your welcome guide.');
       return;
     }
 
-    let channel = 'phone';
-    let targetIdentifier = phone;
-
-    if (phone) {
-      const cleanDigits = phone.replace(/\D/g, '');
-      if (cleanDigits.length < 8) {
-        Alert.alert('Invalid Phone', 'Please enter a valid phone number (e.g. 0802 345 6789).');
-        return;
-      }
-      targetIdentifier = phone;
-      channel = 'phone';
-    } else {
-      channel = 'email';
-      targetIdentifier = email.toLowerCase();
-    }
+    const channel = 'email';
+    const targetIdentifier = email.toLowerCase();
 
     authSubmitLockRef.current = true;
     setIsAuthSubmitting(true);
@@ -12972,20 +12957,14 @@ Support: help@getit.ng | Abuja, Nigeria`;
       Alert.alert('Store Details Required', 'Please enter both your Store/Business Name and Owner Name.');
       return;
     }
-    if (!phone && !email) {
-      Alert.alert('Official Contact Required', 'Please enter your official business phone number or email address.');
+    const sellerEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!email || !sellerEmailRegex.test(email.toLowerCase())) {
+      Alert.alert('Official Email Required', 'Please enter a valid email address so we can verify your store account via Email OTP.');
       return;
     }
 
-    let channel = 'phone';
-    let targetIdentifier = phone;
-    if (phone) {
-      channel = 'phone';
-      targetIdentifier = phone;
-    } else {
-      channel = 'email';
-      targetIdentifier = email.toLowerCase();
-    }
+    const channel = 'email';
+    const targetIdentifier = email.toLowerCase();
 
     authSubmitLockRef.current = true;
     setIsAuthSubmitting(true);
@@ -13186,9 +13165,18 @@ Support: help@getit.ng | Abuja, Nigeria`;
           setEnteredOtp('');
           setGeneratedOtp('');
 
+          // Automatically dispatch branded GETIT Welcome & Tips email to the new user's inbox
+          if (newBuyer?.email && newBuyer.email.includes('@')) {
+            sendWelcomeSignupEmail({
+              email: newBuyer.email,
+              fullName: newBuyer.fullName,
+              role: 'buyer',
+            }).catch(() => {});
+          }
+
           Alert.alert(
             '🎉 Account Created & Verified!',
-            `Welcome to GETIT, ${newBuyer.fullName}! Your account (${otpTargetIdentifier}) has been verified. Start exploring stores and placing orders.`
+            `Welcome to GETIT, ${newBuyer.fullName}! Your account (${otpTargetIdentifier}) has been verified and a welcome guide with tips has been sent to your email.`
           );
         } else {
           // Seller sign up
@@ -13247,6 +13235,16 @@ Support: help@getit.ng | Abuja, Nigeria`;
           try {
             await AsyncStorage.setItem('getit_current_user', JSON.stringify(newSeller));
           } catch (e) {}
+
+          // Automatically dispatch branded GETIT Merchant Welcome & Tips email
+          if (newSeller?.email && newSeller.email.includes('@')) {
+            sendWelcomeSignupEmail({
+              email: newSeller.email,
+              fullName: newSeller.fullName,
+              role: 'seller',
+              businessName: newSeller.businessName,
+            }).catch(() => {});
+          }
 
           createDatabaseStore({
             id: storeId,
@@ -15550,13 +15548,15 @@ Support: help@getit.ng | Abuja, Nigeria`;
                 <View style={styles.luxeFormContainer}>
                   <View style={styles.luxeInputBox}>
                     <View style={styles.luxeInputIconWrap}>
-                      <Text style={styles.luxeInputIcon}>{authMethod === 'otp' ? '📲' : '✉️'}</Text>
+                      <Text style={styles.luxeInputIcon}>{authMethod === 'otp' ? '✉️' : '📱'}</Text>
                     </View>
                     <View style={styles.luxeInputContent}>
-                      <Text style={styles.luxeInputLabel}>PHONE NUMBER OR EMAIL</Text>
+                      <Text style={styles.luxeInputLabel}>
+                        {authMethod === 'otp' ? 'EMAIL ADDRESS (INSTANT OTP)' : 'PHONE NUMBER OR EMAIL'}
+                      </Text>
                       <TextInput
                         style={styles.luxeTextInput}
-                        placeholder="e.g. 0802 345 6789 or user@getit.ng"
+                        placeholder={authMethod === 'otp' ? 'e.g. fatima@gmail.com' : 'e.g. 0802 345 6789 or fatima@gmail.com'}
                         placeholderTextColor="#A8A29E"
                         keyboardType="email-address"
                         value={authLoginInput}
@@ -15618,7 +15618,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     activeOpacity={0.8}
                   >
                     <Text style={styles.luxeGuestBrowseText}>
-                      {authMethod === 'otp' ? 'Sign in with Password ➔' : 'Sign in with Phone or Email ➔'}
+                      {authMethod === 'otp' ? 'Sign in with Phone & Password ➔' : 'Sign in with Email OTP ➔'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -15643,10 +15643,28 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                   <View style={styles.luxeInputBox}>
                     <View style={styles.luxeInputIconWrap}>
+                      <Text style={styles.luxeInputIcon}>✉️</Text>
+                    </View>
+                    <View style={styles.luxeInputContent}>
+                      <Text style={styles.luxeInputLabel}>EMAIL ADDRESS (FOR OTP & WELCOME GUIDE)</Text>
+                      <TextInput
+                        style={styles.luxeTextInput}
+                        placeholder="e.g. fatima@gmail.com"
+                        placeholderTextColor="#A8A29E"
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        value={authSignupEmail}
+                        onChangeText={setAuthSignupEmail}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={styles.luxeInputBox}>
+                    <View style={styles.luxeInputIconWrap}>
                       <Text style={styles.luxeInputIcon}>📱</Text>
                     </View>
                     <View style={styles.luxeInputContent}>
-                      <Text style={styles.luxeInputLabel}>PHONE NUMBER</Text>
+                      <Text style={styles.luxeInputLabel}>PHONE NUMBER (OPTIONAL — FOR DELIVERY)</Text>
                       <TextInput
                         style={styles.luxeTextInput}
                         placeholder="e.g. 0802 345 6789"
@@ -15654,24 +15672,6 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         keyboardType="phone-pad"
                         value={authSignupPhone}
                         onChangeText={setAuthSignupPhone}
-                      />
-                    </View>
-                  </View>
-
-                  <View style={styles.luxeInputBox}>
-                    <View style={styles.luxeInputIconWrap}>
-                      <Text style={styles.luxeInputIcon}>✉️</Text>
-                    </View>
-                    <View style={styles.luxeInputContent}>
-                      <Text style={styles.luxeInputLabel}>EMAIL ADDRESS (OPTIONAL)</Text>
-                      <TextInput
-                        style={styles.luxeTextInput}
-                        placeholder="e.g. fatima@example.com"
-                        placeholderTextColor="#A8A29E"
-                        keyboardType="email-address"
-                        autoCapitalize="none"
-                        value={authSignupEmail}
-                        onChangeText={setAuthSignupEmail}
                       />
                     </View>
                   </View>
@@ -15822,17 +15822,21 @@ Support: help@getit.ng | Abuja, Nigeria`;
                   <View style={styles.luxeInputBox}>
                     <View style={styles.luxeInputIconWrap}>
                       <Text style={styles.luxeInputIcon}>
-                        {authMethod === 'otp' ? '📲' : (authSellerStoreType === 'pharmacy' ? '💊' : '🏪')}
+                        {authMethod === 'otp' ? '✉️' : (authSellerStoreType === 'pharmacy' ? '💊' : '🏪')}
                       </Text>
                     </View>
                     <View style={styles.luxeInputContent}>
-                      <Text style={styles.luxeInputLabel}>PHONE NUMBER OR EMAIL</Text>
+                      <Text style={styles.luxeInputLabel}>
+                        {authMethod === 'otp' ? 'EMAIL ADDRESS (INSTANT OTP)' : 'PHONE NUMBER OR EMAIL'}
+                      </Text>
                       <TextInput
                         style={styles.luxeTextInput}
                         placeholder={
-                          authSellerStoreType === 'pharmacy'
-                            ? 'e.g. 0803 111 2233 or pharmacy@getit.ng'
-                            : 'e.g. 0803 111 2233 or store@getit.ng'
+                          authMethod === 'otp'
+                            ? (authSellerStoreType === 'pharmacy' ? 'e.g. pharmacy@gmail.com' : 'e.g. store@gmail.com')
+                            : (authSellerStoreType === 'pharmacy'
+                                ? 'e.g. 0803 111 2233 or pharmacy@gmail.com'
+                                : 'e.g. 0803 111 2233 or store@gmail.com')
                         }
                         placeholderTextColor="#A8A29E"
                         keyboardType="email-address"
@@ -15927,7 +15931,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     activeOpacity={0.8}
                   >
                     <Text style={styles.luxeGuestBrowseText}>
-                      {authMethod === 'otp' ? 'Sign in with Password ➔' : 'Sign in with Phone or Email ➔'}
+                      {authMethod === 'otp' ? 'Sign in with Phone & Password ➔' : 'Sign in with Email OTP ➔'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -20583,6 +20587,45 @@ Support: help@getit.ng | Abuja, Nigeria`;
                 </Text>
               </TouchableOpacity>
             </View>
+
+            {/* Welcome Message & App Tips Email Button */}
+            {currentUser?.email && currentUser.email.includes('@') ? (
+              <TouchableOpacity
+                style={{
+                  marginTop: 10,
+                  width: '100%',
+                  paddingVertical: 10,
+                  paddingHorizontal: 14,
+                  borderRadius: 12,
+                  backgroundColor: '#F0FDFA',
+                  borderWidth: 1,
+                  borderColor: '#99F6E4',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onPress={async () => {
+                  const res = await sendWelcomeSignupEmail({
+                    email: currentUser.email,
+                    fullName: currentUser.fullName,
+                    role: currentUser.role || 'buyer',
+                    businessName: currentUser.businessName || '',
+                  });
+                  if (res?.success) {
+                    Alert.alert(
+                      '✉️ Welcome Guide Sent!',
+                      `A GETIT welcome message and quick tips guide has been sent to ${currentUser.email}.`
+                    );
+                  } else {
+                    Alert.alert('Email Notice', res?.error || 'Could not send welcome email right now.');
+                  }
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={{ color: '#0F766E', fontSize: 12.5, fontWeight: '800' }}>
+                  ✉️ Send Welcome Message & App Tips to Email
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
           {/* --- MERCHANT HUB SWITCHER CARD --- */}

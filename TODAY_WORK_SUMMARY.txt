@@ -1593,3 +1593,8 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
     - Created Vercel serverless proxy `api/bolt.js` supporting `token`, `sandbox_session`, `estimate`, `create`, `details`, `location`, `advance_state`, and `cancel` using server-side `BOLT_CLIENT_ID`, `BOLT_CLIENT_SECRET`, and `BOLT_ENVIRONMENT` env vars (eliminating browser CORS errors and keeping secrets off the client).
     - Updated `src/services/boltDeliveryService.js` to route all browser calls through `/api/bolt`, removed legacy hardcoded credentials, and automatically ignored revoked legacy cached keys in `localStorage`.
     - Updated local `.env` and `mobile/.env` with renewed Bolt Ride Booker credentials and verified full 6-step Sandbox dispatch flow (`200 OK` across OAuth, Sandbox Session, Estimate, Create Ride, State Advance, and Ride Details).
+
+101. Mobile Email-OTP Default, Phone+Password Sign-In & Branded Welcome Guide Email
+    - Updated `mobile/App.js` so Email OTP (via verified `security@getitng.com`) is the default verification method for Sign In and Sign Up (eliminating SMS sandbox simulator popups), while entering a Phone Number automatically switches to Phone + Password sign-in.
+    - Made Email Address the primary field on Buyer & Merchant Sign Up (with Phone Number optional for delivery contact).
+    - Added `sendWelcomeSignupEmail` in `mobile/services/otpDispatchService.js` (`GETIT Welcome <welcome@getitng.com>`, with `/api/send-email` fallback) to automatically send a branded welcome email with quick app usage tips to new users' Gmail/email upon sign-up, plus added a `✉️ Send Welcome Message & App Tips to Email` button in the Profile screen.
