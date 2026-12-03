@@ -1603,3 +1603,8 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
     - Created `src/components/admin/RegisteredDirectoryView.jsx` providing full searchable, filterable, clickable row directories for both Registered Shoppers (`mode="shoppers"`) and Registered Merchants (`mode="merchants"`).
     - Tapping any Shopper or Merchant row opens a 360° Intelligence modal displaying Date & Time of Sign-Up, Last Signed In, First Order, Last Ordered, Total Orders, Total Amount Spent / Sales Volume, Total GETIT Commissions earned, Average Order Value, complete Order History, and Live App Activity Trail from Supabase `audit_logs`.
     - Added a dedicated `USERS & MERCHANTS` sidebar section (`🛍️ Registered Shoppers` and `🏪 Registered Merchants` with live count badges) in `src/components/admin/AdminDashboard.jsx`, wired to live Supabase `users` and `audit_logs` tables alongside `liveOrders` and `unifiedStores`.
+
+103. Clickable Order History Receipts, From-To GPS Coordinates & Live Route Map
+    - Enhanced `src/components/admin/RegisteredDirectoryView.jsx` so every order in both Shopper and Merchant Order History displays its `From → To` route preview and opens a full **Order Receipt & Route Map Modal** on click.
+    - Added **FROM (Pickup Store)** and **TO (Customer Drop-off)** address cards with exact GPS coordinates (`lat, lng`), 1-click Copy Coordinates buttons, an embedded interactive Google Maps route iframe (`saddr` → `daddr`), and a 1-click `Open Full Directions in Google Maps` link.
+    - Added full itemized receipt breakdown (items, qty, unit price, subtotal, delivery fee, service fee, total paid, GETIT commission, courier/Bolt rider info) plus a `Print / Save Receipt` PDF/print button.

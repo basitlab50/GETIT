@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, RefreshCw, X, ShoppingBag, Store, Clock, TrendingUp, Activity, Mail, Phone, MapPin } from 'lucide-react';
+import { Search, RefreshCw, X, Receipt, MapPin, Navigation, Printer, Copy, ExternalLink } from 'lucide-react';
 
 function formatDateTime(val) {
   if (!val) return '—';
@@ -63,6 +63,128 @@ function getOrderTimestamp(ord) {
   return ord.created_at || ord.createdAt || ord.timestamp || ord.date || null;
 }
 
+const ABUJA_DISTRICT_COORDS = {
+  'wuse 2': { lat: 9.0801, lng: 7.4792 },
+  'wuse': { lat: 9.0723, lng: 7.4706 },
+  'maitama': { lat: 9.0882, lng: 7.4933 },
+  'garki': { lat: 9.0331, lng: 7.4867 },
+  'gwarinpa': { lat: 9.1092, lng: 7.4042 },
+  'asokoro': { lat: 9.0479, lng: 7.5155 },
+  'jabi': { lat: 9.0663, lng: 7.4258 },
+  'utako': { lat: 9.0695, lng: 7.4418 },
+  'central business district': { lat: 9.0579, lng: 7.4951 },
+  'cbd': { lat: 9.0579, lng: 7.4951 },
+  'kubwa': { lat: 9.1538, lng: 7.3220 },
+  'lugbe': { lat: 8.9693, lng: 7.3812 },
+  'life camp': { lat: 9.0764, lng: 7.3941 },
+  'katampe': { lat: 9.1045, lng: 7.4609 },
+  'apo': { lat: 8.9951, lng: 7.4926 },
+  'lokogoma': { lat: 8.9854, lng: 7.4543 },
+};
+
+function extractCoords(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const lat = Number(obj.latitude ?? obj.lat);
+  const lng = Number(obj.longitude ?? obj.lng ?? obj.lon);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+    return { lat, lng };
+  }
+  return null;
+}
+
+function inferCoordsFromAddress(address, fallback = { lat: 9.0765, lng: 7.4951 }) {
+  const lower = String(address || '').toLowerCase();
+  for (const [key, coords] of Object.entries(ABUJA_DISTRICT_COORDS)) {
+    if (lower.includes(key)) return { ...coords, inferred: true };
+  }
+  return { ...fallback, inferred: true };
+}
+
+function resolveOrderRoute(ord, stores = []) {
+  const safeStores = Array.isArray(stores) ? stores : [];
+  const storeName =
+    ord.storeName ||
+    ord.store_name ||
+    ord.vendorName ||
+    ord.stops?.[0]?.storeName ||
+    'GETIT Partner Store';
+  const storeId = ord.storeId || ord.store_id || ord.stops?.[0]?.storeId || null;
+
+  const matchedStore = safeStores.find(
+    (s) =>
+      (storeId && String(s.id) === String(storeId)) ||
+      (storeName && s.name && s.name.toLowerCase() === String(storeName).toLowerCase())
+  );
+
+  const fromAddress =
+    (typeof ord.storeLocation === 'string' && ord.storeLocation) ||
+    ord.storeAddress ||
+    ord.store_address ||
+    ord.stops?.[0]?.address ||
+    matchedStore?.address ||
+    matchedStore?.district ||
+    'Abuja Store Hub, FCT';
+
+  const fromExact =
+    extractCoords(ord.storeLocation) ||
+    extractCoords(ord.pickupLocation) ||
+    extractCoords(ord.pickup_location) ||
+    extractCoords(ord.stops?.[0]) ||
+    extractCoords(matchedStore) ||
+    extractCoords(ord.bolt_rider?.pickupLocation);
+
+  const fromCoords = fromExact || inferCoordsFromAddress(fromAddress, { lat: 9.0801, lng: 7.4792 });
+
+  const toAddress =
+    ord.deliveryAddress ||
+    ord.delivery_address ||
+    ord.customerAddress ||
+    ord.customer_address ||
+    (typeof ord.deliveryLocation === 'string' ? ord.deliveryLocation : '') ||
+    'Customer Delivery Address, Abuja FCT';
+
+  const toExact =
+    extractCoords(ord.deliveryLocation) ||
+    extractCoords(ord.delivery_location) ||
+    extractCoords(ord.dropoffLocation) ||
+    extractCoords(ord.customerLocation) ||
+    extractCoords(ord.bolt_rider?.deliveryLocation) ||
+    extractCoords(ord.bolt_rider?.destination);
+
+  const toCoords = toExact || inferCoordsFromAddress(toAddress, { lat: 9.0882, lng: 7.4933 });
+
+  return {
+    storeName,
+    fromAddress,
+    fromCoords,
+    toAddress,
+    toCoords,
+  };
+}
+
+function extractOrderItems(ord) {
+  let raw = ord.items ?? ord.cartItems ?? ord.cart_items ?? ord.orderItems ?? ord.products ?? [];
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+  if (!Array.isArray(raw)) return [];
+  return raw.map((it, idx) => {
+    const qty = Number(it.quantity ?? it.qty ?? 1) || 1;
+    const unitPrice = Number(it.price ?? it.unitPrice ?? it.unit_price ?? it.amount ?? 0) || 0;
+    return {
+      id: it.id || `item-${idx}`,
+      name: it.name || it.title || it.productName || `Item #${idx + 1}`,
+      qty,
+      unitPrice,
+      lineTotal: Number(it.lineTotal ?? it.total ?? qty * unitPrice) || 0,
+    };
+  });
+}
+
 export default function RegisteredDirectoryView({
   mode = 'shoppers', // 'shoppers' | 'merchants'
   users = [],
@@ -78,6 +200,92 @@ export default function RegisteredDirectoryView({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedRecord, setSelectedRecord] = useState(null);
+  const [selectedOrderReceipt, setSelectedOrderReceipt] = useState(null);
+  const [copiedLabel, setCopiedLabel] = useState('');
+
+  const handleCopyText = (text, label) => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        navigator.clipboard.writeText(text);
+      }
+      setCopiedLabel(label);
+      setTimeout(() => setCopiedLabel(''), 2000);
+    } catch {}
+  };
+
+  const handlePrintOrderReceipt = (ord, route, items) => {
+    try {
+      const total = computeOrderAmount(ord);
+      const deliveryFee = Number(ord.deliveryFee ?? ord.delivery_fee ?? 0) || 0;
+      const conciergeFee = Number(ord.conciergeFee ?? ord.concierge_fee ?? ord.serviceFee ?? 0) || 0;
+      const commission = computeOrderCommission(ord, businessRules);
+      const subtotal = Math.max(0, total - deliveryFee - conciergeFee);
+      const riderName = ord.riderName || ord.rider_name || ord.bolt_rider?.name || ord.boltRider?.name || 'Pending Assignment';
+      const trackingCode = ord.boltTrackingCode || ord.bolt_tracking_code || ord.trackingCode || '—';
+
+      const itemsRows =
+        items.length > 0
+          ? items
+              .map(
+                (it) =>
+                  `<tr><td style="padding:8px 6px;border-bottom:1px solid #E2E8F0;">${it.name}</td><td style="padding:8px 6px;border-bottom:1px solid #E2E8F0;text-align:center;">${it.qty}</td><td style="padding:8px 6px;border-bottom:1px solid #E2E8F0;text-align:right;">${formatMoney(it.unitPrice)}</td><td style="padding:8px 6px;border-bottom:1px solid #E2E8F0;text-align:right;font-weight:700;">${formatMoney(it.lineTotal)}</td></tr>`
+              )
+              .join('')
+          : `<tr><td colspan="4" style="padding:10px;text-align:center;color:#64748B;">Order Total Summary (${formatMoney(total)})</td></tr>`;
+
+      const win = window.open('', '_blank', 'width=760,height=900');
+      if (!win) return;
+      win.document.write(`
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <title>GETIT Receipt - ${ord.id}</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0F172A; padding: 28px; max-width: 680px; margin: 0 auto; }
+              .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0F766E; padding-bottom: 14px; margin-bottom: 18px; }
+              .brand { font-size: 24px; font-weight: 900; color: #042F2E; letter-spacing: 1px; }
+              .box { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 14px; margin-bottom: 14px; font-size: 13px; }
+              table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 16px; }
+              th { text-align: left; background: #F1F5F9; padding: 8px 6px; font-size: 11px; text-transform: uppercase; color: #475569; }
+              .totals { width: 100%; font-size: 13.5px; }
+              .totals td { padding: 4px 0; }
+              .grand { font-size: 16px; font-weight: 900; color: #042F2E; border-top: 2px solid #CBD5E1; padding-top: 8px; }
+            </style>
+          </head>
+          <body>
+            <div class="header">
+              <div>
+                <div class="brand">GETIT OFFICIAL RECEIPT</div>
+                <div style="font-size:12px;color:#64748B;">Order #${ord.id} &bull; ${formatDateTime(getOrderTimestamp(ord))}</div>
+              </div>
+              <div style="text-align:right;font-size:12px;font-weight:800;color:#0F766E;">${ord.status || 'CONFIRMED'}</div>
+            </div>
+            <div class="box">
+              <div><strong>FROM (Merchant):</strong> ${route.storeName} &mdash; ${route.fromAddress}</div>
+              <div style="font-size:11.5px;color:#475569;margin-bottom:8px;">GPS: ${route.fromCoords.lat.toFixed(6)}, ${route.fromCoords.lng.toFixed(6)}</div>
+              <div><strong>TO (Customer):</strong> ${ord.customerName || ord.customer_name || 'Shopper'} (${ord.customerPhone || ord.customer_phone || '—'}) &mdash; ${route.toAddress}</div>
+              <div style="font-size:11.5px;color:#475569;">GPS: ${route.toCoords.lat.toFixed(6)}, ${route.toCoords.lng.toFixed(6)}</div>
+              <div style="margin-top:8px;font-size:12px;"><strong>Courier:</strong> ${riderName} &bull; <strong>Tracking:</strong> ${trackingCode}</div>
+            </div>
+            <table>
+              <thead><tr><th>Item</th><th style="text-align:center;">Qty</th><th style="text-align:right;">Unit Price</th><th style="text-align:right;">Total</th></tr></thead>
+              <tbody>${itemsRows}</tbody>
+            </table>
+            <table class="totals">
+              <tr><td>Subtotal</td><td style="text-align:right;">${formatMoney(subtotal)}</td></tr>
+              <tr><td>Delivery Fee</td><td style="text-align:right;">${formatMoney(deliveryFee)}</td></tr>
+              ${conciergeFee > 0 ? `<tr><td>Service / Concierge Fee</td><td style="text-align:right;">${formatMoney(conciergeFee)}</td></tr>` : ''}
+              <tr class="grand"><td>Total Paid</td><td style="text-align:right;">${formatMoney(total)}</td></tr>
+              <tr><td style="color:#15803D;font-weight:700;">GETIT Platform Commission</td><td style="text-align:right;color:#15803D;font-weight:700;">${formatMoney(commission)}</td></tr>
+            </table>
+          </body>
+        </html>
+      `);
+      win.document.close();
+      win.focus();
+      setTimeout(() => win.print(), 250);
+    } catch {}
+  };
 
   const enrichedRows = useMemo(() => {
     const safeUsers = Array.isArray(users) ? users : [];
@@ -782,47 +990,80 @@ export default function RegisteredDirectoryView({
             {/* Complete Orders History */}
             <div>
               <h4 style={{ fontSize: '13.5px', fontWeight: 900, color: '#0F172A', margin: '0 0 8px' }}>
-                📦 Order History ({selectedRecord.ordersList.length})
+                📦 Order History ({selectedRecord.ordersList.length}) — Tap any order for Receipt &amp; Route Map
               </h4>
               {selectedRecord.ordersList.length === 0 ? (
                 <div style={{ padding: '18px', textAlign: 'center', background: '#F8FAFC', borderRadius: '10px', border: '1px dashed #CBD5E1', fontSize: '12px', color: '#64748B' }}>
                   No orders recorded yet for this {isMerchants ? 'merchant' : 'shopper'}.
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto' }}>
-                  {selectedRecord.ordersList.map((ord, idx) => (
-                    <div
-                      key={ord.id || idx}
-                      style={{
-                        padding: '10px 14px',
-                        borderRadius: '10px',
-                        background: '#F8FAFC',
-                        border: '1px solid #E2E8F0',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: '8px',
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0F172A' }}>
-                          #{ord.id} • {isMerchants ? (ord.customerName || ord.customer_name || 'Shopper') : (ord.storeName || ord.store_name || ord.vendorName || 'GETIT Store')}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '240px', overflowY: 'auto' }}>
+                  {selectedRecord.ordersList.map((ord, idx) => {
+                    const routePreview = resolveOrderRoute(ord, stores);
+                    return (
+                      <div
+                        key={ord.id || idx}
+                        onClick={() => setSelectedOrderReceipt(ord)}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.background = '#F0FDFA';
+                          e.currentTarget.style.borderColor = '#5EEAD4';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.background = '#F8FAFC';
+                          e.currentTarget.style.borderColor = '#E2E8F0';
+                        }}
+                        style={{
+                          padding: '11px 14px',
+                          borderRadius: '10px',
+                          background: '#F8FAFC',
+                          border: '1px solid #E2E8F0',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease',
+                        }}
+                        title="Click to open full order receipt, From → To route, and GPS map"
+                      >
+                        <div style={{ flex: 1, minWidth: '220px' }}>
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0F172A' }}>
+                            #{ord.id} • {isMerchants ? (ord.customerName || ord.customer_name || 'Shopper') : routePreview.storeName}
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#475569', marginTop: '3px' }}>
+                            📍 <strong>From:</strong> {routePreview.fromAddress} ➔ <strong>To:</strong> {routePreview.toAddress}
+                          </div>
+                          <div style={{ fontSize: '10.5px', color: '#64748B', marginTop: '2px' }}>
+                            {formatDateTime(getOrderTimestamp(ord))}
+                          </div>
                         </div>
-                        <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>
-                          {formatDateTime(getOrderTimestamp(ord))}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <div style={{ textAlign: 'right' }}>
+                            <div style={{ fontSize: '13px', fontWeight: 900, color: '#0F172A' }}>
+                              {formatMoney(computeOrderAmount(ord))}
+                            </div>
+                            <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#15803D' }}>
+                              Comm: {formatMoney(computeOrderCommission(ord, businessRules))} • {ord.status || 'ACTIVE'}
+                            </div>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              padding: '6px 10px',
+                              borderRadius: '8px',
+                              background: '#0F766E',
+                              color: '#FFFFFF',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            🧾 Receipt &amp; Map
+                          </span>
                         </div>
                       </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '13px', fontWeight: 900, color: '#0F172A' }}>
-                          {formatMoney(computeOrderAmount(ord))}
-                        </div>
-                        <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#15803D' }}>
-                          Comm: {formatMoney(computeOrderCommission(ord, businessRules))} • {ord.status || 'ACTIVE'}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -868,6 +1109,266 @@ export default function RegisteredDirectoryView({
           </div>
         </div>
       )}
+
+      {/* FULL ORDER RECEIPT, FROM → TO ROUTE & INTERACTIVE GPS MAP MODAL */}
+      {selectedOrderReceipt && (() => {
+        const ord = selectedOrderReceipt;
+        const route = resolveOrderRoute(ord, stores);
+        const items = extractOrderItems(ord);
+        const total = computeOrderAmount(ord);
+        const deliveryFee = Number(ord.deliveryFee ?? ord.delivery_fee ?? 0) || 0;
+        const conciergeFee = Number(ord.conciergeFee ?? ord.concierge_fee ?? ord.serviceFee ?? 0) || 0;
+        const commission = computeOrderCommission(ord, businessRules);
+        const subtotal = Math.max(0, total - deliveryFee - conciergeFee);
+        const riderObj = ord.bolt_rider || ord.boltRider || {};
+        const riderName = ord.riderName || ord.rider_name || riderObj.name || 'Not assigned yet';
+        const riderPhone = ord.riderPhone || ord.rider_phone || riderObj.phone || '—';
+        const riderVehicle = ord.riderVehicle || riderObj.vehicle || '—';
+        const trackingCode = ord.boltTrackingCode || ord.bolt_tracking_code || ord.trackingCode || '—';
+        const fromStr = `${route.fromCoords.lat.toFixed(6)}, ${route.fromCoords.lng.toFixed(6)}`;
+        const toStr = `${route.toCoords.lat.toFixed(6)}, ${route.toCoords.lng.toFixed(6)}`;
+        const googleMapsDirUrl = `https://www.google.com/maps/dir/?api=1&origin=${route.fromCoords.lat},${route.fromCoords.lng}&destination=${route.toCoords.lat},${route.toCoords.lng}&travelmode=driving`;
+        const embedMapUrl = `https://maps.google.com/maps?saddr=${route.fromCoords.lat},${route.fromCoords.lng}&daddr=${route.toCoords.lat},${route.toCoords.lng}&output=embed`;
+
+        return (
+          <div
+            onClick={() => setSelectedOrderReceipt(null)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(2, 6, 23, 0.78)',
+              backdropFilter: 'blur(5px)',
+              zIndex: 10090,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: '#FFFFFF',
+                borderRadius: '20px',
+                maxWidth: '860px',
+                width: '100%',
+                maxHeight: '92vh',
+                overflowY: 'auto',
+                padding: '24px',
+                boxShadow: '0 30px 80px rgba(0,0,0,0.4)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+              }}
+            >
+              {/* Receipt Header */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', borderBottom: '2px solid #0F766E', paddingBottom: '12px' }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <Receipt size={20} color="#0F766E" />
+                    <h3 style={{ fontSize: '18px', fontWeight: 900, margin: 0, color: '#0F172A' }}>
+                      Order Receipt #{ord.id}
+                    </h3>
+                    <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', background: '#DCFCE7', color: '#15803D' }}>
+                      {ord.status || 'CONFIRMED'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#64748B', marginTop: '4px' }}>
+                    Placed: <strong>{formatDateTime(getOrderTimestamp(ord))}</strong> • Customer: <strong>{ord.customerName || ord.customer_name || selectedRecord?.fullName || 'Shopper'}</strong>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => handlePrintOrderReceipt(ord, route, items)}
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: '8px',
+                      background: '#0F766E',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <Printer size={14} />
+                    <span>Print / Save Receipt</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOrderReceipt(null)}
+                    style={{ background: '#F1F5F9', border: 'none', borderRadius: '8px', padding: '7px', cursor: 'pointer', color: '#475569' }}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              {/* FROM → TO Route & Exact GPS Coordinates */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))', gap: '12px' }}>
+                <div style={{ background: '#F0FDFA', border: '1.5px solid #99F6E4', borderRadius: '12px', padding: '14px' }}>
+                  <div style={{ fontSize: '10.5px', fontWeight: 900, color: '#0F766E', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                    <MapPin size={13} />
+                    <span>FROM — PICKUP STORE</span>
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: 900, color: '#0F172A', marginTop: '5px' }}>
+                    {route.storeName}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#334155', marginTop: '3px' }}>
+                    {route.fromAddress}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '10px', padding: '7px 10px', background: '#FFFFFF', borderRadius: '8px', border: '1px solid #CCFBF1' }}>
+                    <span style={{ fontFamily: 'monospace', fontSize: '11.5px', fontWeight: 800, color: '#0F766E' }}>
+                      {fromStr}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(fromStr, 'from')}
+                      style={{ background: 'transparent', border: 'none', color: '#0F766E', fontSize: '11px', fontWeight: 800, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                    >
+                      <Copy size={12} />
+                      <span>{copiedLabel === 'from' ? 'Copied!' : 'Copy'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ background: '#EEF2FF', border: '1.5px solid #C7D2FE', borderRadius: '12px', padding: '14px' }}>
+                  <div style={{ fontSize: '10.5px', fontWeight: 900, color: '#4338CA', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                    <Navigation size={13} />
+                    <span>TO — CUSTOMER DROP-OFF</span>
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: 900, color: '#0F172A', marginTop: '5px' }}>
+                    {ord.customerName || ord.customer_name || selectedRecord?.fullName || 'GETIT Shopper'}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#334155', marginTop: '3px' }}>
+                    {route.toAddress}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '10px', padding: '7px 10px', background: '#FFFFFF', borderRadius: '8px', border: '1px solid #E0E7FF' }}>
+                    <span style={{ fontFamily: 'monospace', fontSize: '11.5px', fontWeight: 800, color: '#4338CA' }}>
+                      {toStr}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(toStr, 'to')}
+                      style={{ background: 'transparent', border: 'none', color: '#4338CA', fontSize: '11px', fontWeight: 800, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                    >
+                      <Copy size={12} />
+                      <span>{copiedLabel === 'to' ? 'Copied!' : 'Copy'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Embedded Live Route Map + Open in Google Maps */}
+              <div style={{ borderRadius: '14px', overflow: 'hidden', border: '1.5px solid #CBD5E1', background: '#F8FAFC' }}>
+                <div style={{ padding: '10px 14px', background: '#0F172A', color: '#FFFFFF', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800 }}>
+                    🗺️ Live Delivery Route Map (From Store ➔ To Customer)
+                  </span>
+                  <a
+                    href={googleMapsDirUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      background: '#10B981',
+                      color: '#042F2E',
+                      fontSize: '11px',
+                      fontWeight: 900,
+                      textDecoration: 'none',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <span>Open Full Directions in Google Maps</span>
+                    <ExternalLink size={12} />
+                  </a>
+                </div>
+                <iframe
+                  title={`Route map for order ${ord.id}`}
+                  src={embedMapUrl}
+                  style={{ width: '100%', height: '240px', border: 0, display: 'block' }}
+                  loading="lazy"
+                  referrerPolicy="no-referrer-when-downgrade"
+                />
+              </div>
+
+              {/* Courier / Bolt Dispatch Strip */}
+              <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#FFFBEB', border: '1px solid #FDE68A', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', fontSize: '12px' }}>
+                <span>🛵 <strong>Courier:</strong> {riderName}</span>
+                <span>📞 <strong>Phone:</strong> {riderPhone}</span>
+                <span>🚗 <strong>Vehicle:</strong> {riderVehicle}</span>
+                <span>🔖 <strong>Tracking:</strong> {trackingCode}</span>
+              </div>
+
+              {/* Itemized Receipt Breakdown */}
+              <div style={{ border: '1px solid #E2E8F0', borderRadius: '12px', overflow: 'hidden' }}>
+                <div style={{ padding: '10px 14px', background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', fontSize: '12px', fontWeight: 900, color: '#0F172A' }}>
+                  🧾 Itemized Receipt Breakdown
+                </div>
+                {items.length > 0 ? (
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                    <thead>
+                      <tr style={{ background: '#F8FAFC', color: '#64748B', textAlign: 'left', borderBottom: '1px solid #E2E8F0' }}>
+                        <th style={{ padding: '8px 12px', fontWeight: 800 }}>Item</th>
+                        <th style={{ padding: '8px 12px', fontWeight: 800, textAlign: 'center' }}>Qty</th>
+                        <th style={{ padding: '8px 12px', fontWeight: 800, textAlign: 'right' }}>Unit Price</th>
+                        <th style={{ padding: '8px 12px', fontWeight: 800, textAlign: 'right' }}>Line Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map((it) => (
+                        <tr key={it.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                          <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{it.name}</td>
+                          <td style={{ padding: '8px 12px', textAlign: 'center', fontWeight: 700 }}>{it.qty}</td>
+                          <td style={{ padding: '8px 12px', textAlign: 'right', color: '#475569' }}>{formatMoney(it.unitPrice)}</td>
+                          <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 800, color: '#0F172A' }}>{formatMoney(it.lineTotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div style={{ padding: '12px 14px', fontSize: '12px', color: '#64748B' }}>
+                    Itemized line items were not stored individually on this legacy order; full financial summary is shown below.
+                  </div>
+                )}
+
+                <div style={{ padding: '12px 14px', background: '#F8FAFC', borderTop: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '12.5px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#475569' }}>Items Subtotal</span>
+                    <strong>{formatMoney(subtotal)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#475569' }}>Delivery Fee</span>
+                    <strong>{formatMoney(deliveryFee)}</strong>
+                  </div>
+                  {conciergeFee > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#475569' }}>Service / Concierge Fee</span>
+                      <strong>{formatMoney(conciergeFee)}</strong>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '6px', borderTop: '1.5px solid #CBD5E1', fontSize: '14.5px', fontWeight: 900, color: '#0F172A' }}>
+                    <span>Total Paid</span>
+                    <span>{formatMoney(total)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', fontWeight: 800, color: '#15803D' }}>
+                    <span>GETIT Commission Earned</span>
+                    <span>{formatMoney(commission)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
