@@ -13010,6 +13010,7 @@ export default function AdminDashboard() {
         agent={activeAgent}
         stores={unifiedStores}
         shopAuditDecisions={shopAuditDecisions}
+        commissionLedger={commissionLedger}
         isInspectorMode={isInspector}
         canReturnToManager={Boolean(activeEnteredManagerId)}
         onReturnToManager={() => setActiveRoleMode('MANAGER')}
@@ -13024,42 +13025,6 @@ export default function AdminDashboard() {
           setActiveRoleMode('CEO');
           setActiveAgentMobileId(null);
           setActiveEnteredManagerId(null);
-        }}
-        onOnboardShop={(payload) => {
-          const newStoreId = `STR-AGT-${Date.now().toString().slice(-5)}`;
-          const newStoreObj = {
-            id: newStoreId,
-            name: payload.storeName,
-            category: payload.category,
-            ownerName: payload.ownerName,
-            phone: payload.ownerPhone,
-            address: payload.address,
-            district: payload.address,
-            agentStaffId: payload.agentStaffId,
-            agentName: payload.agentName,
-            salesCount: 0,
-            status: 'ACTIVE',
-            onboardedAt: new Date().toISOString(),
-          };
-          setMobileOnboardedStores((prev) => [newStoreObj, ...(Array.isArray(prev) ? prev : [])]);
-          setRegionalAgentsList((prev) =>
-            prev.map((a) =>
-              String(a.agentStaffId || '').toUpperCase() === String(payload.agentStaffId || '').toUpperCase()
-                ? { ...a, totalOnboarded: (a.totalOnboarded || 0) + 1 }
-                : a
-            )
-          );
-          recordAudit({
-            module: 'Field Agent Portal',
-            actionType: 'AGENT_ONBOARD_SHOP',
-            targetEntity: `${payload.storeName} (${payload.address})`,
-            previousValue: 'Unregistered',
-            newValue: `Onboarded by ${payload.agentName} (${payload.agentStaffId})`,
-            reason: `Shop onboarded from Field Agent Portal`,
-          });
-          if (notify) {
-            notify('Shop Onboarded', `${payload.storeName} added under ${payload.agentStaffId}.`, 'success');
-          }
         }}
       />
     );

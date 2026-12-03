@@ -1626,3 +1626,8 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
 107. Dedicated Phone-First Field Agent Portal & Strict Role Isolation on Login
     - Fixed `handleStaffSwitch` login routing bug where Field Agents (`department: 'Regional & Field Operations'`) matched `dept.includes('regional')` and were routed into the Manager Portal instead of their own Field Agent Portal. Field Agents (`FIELD_AGENT` / `AG-...`) now route strictly to `activeRoleMode = 'AGENT'`.
     - Built dedicated, phone-first & laptop-friendly `src/components/admin/FieldAgentPortalView.jsx` with sticky bottom navigation (`Home`, `My Shops`, `Onboard`, `Profile`), zero admin controls, Commission Wallet (Total, Verified Ready, Pending Audit, Monthly Target Progress), 1-click Copy Agent Referral Code (`AG-...`), My Onboarded Shops with plain location/street names (no GPS/map clutter), and a fast mobile Shop Onboarding form.
+
+108. Field Agent Portal — Replace Onboard Tab with Full Earnings & Payouts Breakdown
+    - Removed manual shop onboarding from `src/components/admin/FieldAgentPortalView.jsx` so Field Agents strictly onboard merchants via the GETIT Mobile App using their `AG-...` Agent Referral Code.
+    - Replaced the tab with a dedicated **`💰 Earnings`** tab displaying **Total Earned (`₦`)**, **Cashed Out (`₦`)**, **Not Yet Cashed Out (`₦`)** (Ready vs Pending Audit), and a filterable per-shop ledger showing each shop's **Name, Plain Location, Commission Tier, Commission Price (`₦`), and Payout Status** (`Cashed Out`, `Ready (Uncashed)`, `Pending Audit`, `Flagged`).
+    - Passed live `commissionLedger` from `src/components/admin/AdminDashboard.jsx` into `FieldAgentPortalView`.
