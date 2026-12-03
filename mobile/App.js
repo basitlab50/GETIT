@@ -10708,25 +10708,56 @@ Support: help@getit.ng | Abuja, Nigeria`;
           customerPhone: targetOrder?.customerPhone || '+2348032941194',
         }).then((boltRes) => {
           if (boltRes && boltRes.rider) {
-            console.log(`[Bolt Ride Booker] Dispatch confirmed for ${orderId} with rider:`, boltRes.rider.name);
+            console.log(`[Bolt Ride Booker] Dispatch confirmed (${boltRes.provider}) for ${orderId} with rider:`, boltRes.rider.name);
+            const liveRiderPayload = {
+              ...assignedRider,
+              ...boltRes.rider,
+              provider: boltRes.provider || 'bolt-api',
+              isSandbox: Boolean(boltRes.isSandbox),
+              rideId: boltRes.rideId || null,
+              trackingCode: boltRes.trackingCode || null,
+              trackingUrl: boltRes.trackingUrl || null,
+              stops: latestStopsForBroadcast,
+              journeyAlert:
+                boltRes.provider === 'bolt-api'
+                  ? `🟢 Bolt ${boltRes.isSandbox ? 'Sandbox ' : ''}Rider ${boltRes.rider.name} (${boltRes.trackingCode || 'BOLT'}) dispatched to ${firstStopName}`
+                  : dispatchedAlert,
+              eta: boltRes.etaMinutes ? `${boltRes.etaMinutes} mins (Bolt API)` : dispatchPayload.eta,
+            };
+
             updateAndPersistOrders((prev) =>
               prev.map((o) =>
                 o.id === orderId
                   ? {
                       ...o,
-                      boltRider: boltRes.rider,
+                      boltRider: liveRiderPayload,
                       boltTrackingCode: boltRes.trackingCode,
                       boltTrackingUrl: boltRes.trackingUrl,
                       boltRideId: boltRes.rideId,
+                      boltProvider: boltRes.provider,
+                      boltIsSandbox: Boolean(boltRes.isSandbox),
+                      journeyAlert: liveRiderPayload.journeyAlert,
                     }
                   : o
               )
             );
+
+            // Broadcast live Bolt rider update to Buyer screen immediately
+            broadcastLiveEvent('ORDER_UPDATE', {
+              orderId,
+              boltRider: liveRiderPayload,
+              boltTrackingCode: boltRes.trackingCode,
+              boltRideId: boltRes.rideId,
+              boltProvider: boltRes.provider,
+              boltIsSandbox: Boolean(boltRes.isSandbox),
+              journeyAlert: liveRiderPayload.journeyAlert,
+            });
+
+            // Persist cleanly into existing `bolt_rider` JSONB column in Supabase
             updateDatabaseOrderStatus(orderId, {
-              bolt_rider: boltRes.rider,
-              bolt_tracking_code: boltRes.trackingCode,
-              bolt_tracking_url: boltRes.trackingUrl,
-            }).catch(() => { });
+              boltRider: liveRiderPayload,
+              journeyAlert: liveRiderPayload.journeyAlert,
+            }).catch(() => {});
           }
         }).catch((err) => {
           console.warn('[Bolt Ride Booker] Background dispatch error:', err);
@@ -20308,6 +20339,53 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         </View>
                       )}
 
+                      {/* Live Bolt API Connection & Rider Status Strip */}
+                      {ord.boltRider?.name && ord.status !== 'Cancelled' && (
+                        <View
+                          style={{
+                            marginTop: 8,
+                            marginBottom: 4,
+                            paddingHorizontal: 10,
+                            paddingVertical: 8,
+                            borderRadius: 10,
+                            backgroundColor: ord.boltRider?.provider === 'bolt-api' ? '#ECFDF5' : '#FFFBEB',
+                            borderWidth: 1,
+                            borderColor: ord.boltRider?.provider === 'bolt-api' ? '#6EE7B7' : '#FDE68A',
+                            flexDirection: 'row',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1, minWidth: 160 }}>
+                            <View
+                              style={{
+                                paddingHorizontal: 7,
+                                paddingVertical: 2,
+                                borderRadius: 6,
+                                backgroundColor: ord.boltRider?.provider === 'bolt-api' ? '#059669' : '#D97706',
+                              }}
+                            >
+                              <Text style={{ color: '#FFFFFF', fontSize: 9.5, fontWeight: '900' }}>
+                                {ord.boltRider?.provider === 'bolt-api'
+                                  ? (ord.boltRider?.isSandbox ? '🟢 BOLT SANDBOX LIVE' : '🟢 BOLT LIVE')
+                                  : '🟡 SIMULATED FLEET'}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F172A', flexShrink: 1 }}>
+                              🛵 {ord.boltRider.name}
+                              {ord.boltRider.plate ? ` • ${ord.boltRider.plate}` : ''}
+                            </Text>
+                          </View>
+                          {ord.boltRider?.trackingCode ? (
+                            <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#047857' }}>
+                              {ord.boltRider.trackingCode}
+                            </Text>
+                          ) : null}
+                        </View>
+                      )}
+
                       {/* Order Footer Row */}
                       <View style={styles.orderFooterRow}>
                         <View style={{ flex: 1, marginRight: 8 }}>
@@ -22121,13 +22199,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     activeOpacity={0.8}
                   >
                     <View style={styles.deliveryTierTopRow}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'flex-start', flex: 1, flexShrink: 1, marginRight: 8 }}>
                         <View style={styles.boltIconBadge}>
-                          <Text style={{ fontSize: 18 }}>🟢</Text>
+                          <Text style={{ fontSize: 16 }}>🟢</Text>
                         </View>
-                        <View style={{ marginLeft: 10 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                            <Text style={styles.deliveryTierTitle}>Bolt Express Motorbike</Text>
+                        <View style={{ marginLeft: 10, flex: 1, flexShrink: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                            <Text style={styles.deliveryTierTitle} numberOfLines={2}>Bolt Express Motorbike</Text>
                             <View style={styles.boltFastestBadge}>
                               <Text style={styles.boltFastestText}>FASTEST</Text>
                             </View>
@@ -22138,7 +22216,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                       <Text style={styles.deliveryTierPrice}>{formatNaira(1200)}</Text>
                     </View>
                     <Text style={styles.deliveryTierPerks}>
-                      ⚡ Rapid motorbike courier • Live in-app rider GPS tracking & call
+                      ⚡ Rapid motorbike courier • Live in-app rider GPS tracking &amp; call
                     </Text>
                   </TouchableOpacity>
 
@@ -22152,12 +22230,12 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     activeOpacity={0.8}
                   >
                     <View style={styles.deliveryTierTopRow}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'flex-start', flex: 1, flexShrink: 1, marginRight: 8 }}>
                         <View style={styles.conciergeIconBadge}>
-                          <Text style={{ fontSize: 18 }}>🛵</Text>
+                          <Text style={{ fontSize: 16 }}>🛵</Text>
                         </View>
-                        <View style={{ marginLeft: 10 }}>
-                          <Text style={styles.deliveryTierTitle}>GETIT Concierge Direct</Text>
+                        <View style={{ marginLeft: 10, flex: 1, flexShrink: 1 }}>
+                          <Text style={styles.deliveryTierTitle} numberOfLines={2}>GETIT Concierge Direct</Text>
                           <Text style={styles.deliveryTierTime}>25–35 mins • Dedicated Private Courier</Text>
                         </View>
                       </View>
@@ -41531,36 +41609,41 @@ const styles = StyleSheet.create({
   },
   deliveryTierTopRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
+    gap: 8,
   },
   boltIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: '#DCFCE7',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
+    marginTop: 2,
   },
   conciergeIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: '#FEF3C7',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
+    marginTop: 2,
   },
   deliveryTierTitle: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '800',
     color: '#0F172A',
+    flexShrink: 1,
   },
   boltFastestBadge: {
     backgroundColor: '#10B981',
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    marginLeft: 6,
   },
   boltFastestText: {
     fontSize: 9,
@@ -41570,12 +41653,16 @@ const styles = StyleSheet.create({
   deliveryTierTime: {
     fontSize: 11,
     color: '#64748B',
-    marginTop: 1,
+    marginTop: 3,
+    lineHeight: 15,
   },
   deliveryTierPrice: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '900',
     color: COLORS.emeraldDeep,
+    flexShrink: 0,
+    textAlign: 'right',
+    marginTop: 2,
   },
   deliveryTierPerks: {
     fontSize: 10.5,
