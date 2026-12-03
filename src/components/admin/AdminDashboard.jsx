@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { exportApplicantFullPdf, exportApplicantTextSummary } from '../../utils/applicantExport';
 import ApplicantCvPreview from './ApplicantCvPreview';
 import StandbyEmailBlastModal from './StandbyEmailBlastModal';
+import DeletedAccountsArchiveView from './DeletedAccountsArchiveView';
 import {
   extractStateCode,
   generatePartnerCode,
@@ -510,6 +511,16 @@ export default function AdminDashboard() {
   const [loginPasswordInput, setLoginPasswordInput] = useState(() => (isLocalDevHost ? 'ceo2026' : ''));
   const [loginErrorMsg, setLoginErrorMsg] = useState('');
 
+  // Deleted Accounts Archive (Soft-deleted Managers, Field Agents & Staff retained for restoration)
+  const [deletedAccountsArchive, setDeletedAccountsArchive] = useState(() =>
+    loadLocalJson('getit_deleted_accounts_archive_v1', [])
+  );
+  useEffect(() => {
+    try {
+      localStorage.setItem('getit_deleted_accounts_archive_v1', JSON.stringify(deletedAccountsArchive));
+    } catch {}
+  }, [deletedAccountsArchive]);
+
   // Persist session auth flag when authenticating / logging out
   useEffect(() => {
     try {
@@ -552,12 +563,24 @@ export default function AdminDashboard() {
               accessSummary: row.access_summary || p.accessSummary,
             };
           });
+          const deletedFromDb = [];
+          const activeFromDb = [];
+          mapped.forEach((s) => {
+            if (String(s.status || '').toLowerCase() === 'deleted') {
+              deletedFromDb.push(s);
+            } else {
+              activeFromDb.push(s);
+            }
+          });
+          const deletedIdSet = new Set(deletedFromDb.map((s) => String(s.staffId || '').toUpperCase()));
           setStaffAccounts((prev) => {
             const byId = new Map();
             (Array.isArray(prev) ? prev : []).forEach((s) => {
-              if (s?.staffId) byId.set(String(s.staffId).toUpperCase(), s);
+              if (s?.staffId && !deletedIdSet.has(String(s.staffId).toUpperCase())) {
+                byId.set(String(s.staffId).toUpperCase(), s);
+              }
             });
-            mapped.forEach((s) => {
+            activeFromDb.forEach((s) => {
               if (s?.staffId) {
                 const k = String(s.staffId).toUpperCase();
                 byId.set(k, { ...(byId.get(k) || {}), ...s });
@@ -565,6 +588,29 @@ export default function AdminDashboard() {
             });
             return Array.from(byId.values());
           });
+          if (deletedFromDb.length > 0) {
+            setDeletedAccountsArchive((prev) => {
+              const existingIds = new Set((Array.isArray(prev) ? prev : []).map((r) => String(r.accountId || '').toUpperCase()));
+              const additions = deletedFromDb
+                .filter((s) => s?.staffId && !existingIds.has(String(s.staffId).toUpperCase()))
+                .map((s) => ({
+                  archiveId: `ARCH-DB-${s.staffId}-${Date.now()}`,
+                  accountType:
+                    s.roleTier === 'REGIONAL_MANAGER' || s.roleTier === 'STATE_MANAGER' ? 'MANAGER' : 'STAFF',
+                  accountId: s.staffId,
+                  fullName: s.fullName || s.name || s.staffId,
+                  email: s.email || '',
+                  phone: s.phone || '',
+                  roleTitle: s.position || s.roleTier || 'Staff Member',
+                  territoryOrDepartment: s.department || s.territoryName || 'GETIT Operations',
+                  previousStatus: 'active',
+                  deletedAt: s.deletedAt || new Date().toISOString(),
+                  deletedBy: s.deletedBy || 'GETIT Administrator',
+                  originalStaffRecord: s,
+                }));
+              return additions.length > 0 ? [...additions, ...(Array.isArray(prev) ? prev : [])] : prev;
+            });
+          }
         }
       } catch (err) {
         console.warn('Supabase staff_accounts fetch notice:', err);
@@ -615,6 +661,21 @@ export default function AdminDashboard() {
     [staffAccounts, activeStaffId]
   );
 
+  // Enforce active-session lockout if the signed-in non-CEO account is restricted or archived
+  useEffect(() => {
+    if (!isStaffAuthenticated) return;
+    if (!activeStaff || String(activeStaff.staffId || '').toUpperCase() === 'GET-001') return;
+    const statusLower = String(activeStaff.status || 'active').toLowerCase();
+    if (['restricted', 'deleted', 'suspended', 'inactive', 'deactivated'].includes(statusLower)) {
+      setIsStaffAuthenticated(false);
+      setLoginErrorMsg(
+        statusLower === 'deleted'
+          ? `Your account (${activeStaff.staffId}) has been removed from the active system.`
+          : `Your account (${activeStaff.staffId}) has been restricted by a GETIT Administrator.`
+      );
+    }
+  }, [isStaffAuthenticated, activeStaff]);
+
   const authorizedDashboards = useMemo(() => {
     const list = getAuthorizedDashboardsForStaff(activeStaff);
     return Array.isArray(list) && list.length > 0 ? list : CENTRAL_DASHBOARD_MODULES;
@@ -632,6 +693,7 @@ export default function AdminDashboard() {
     'merchant_management',
     'staff_access',
     'staff_enrollment',
+    'deleted_accounts_archive',
     'finance_dashboard',
     'business_rules',
     'reports_analytics',
@@ -978,20 +1040,440 @@ export default function AdminDashboard() {
   const handleToggleAgentStatus = (agentStaffId) => {
     setRegionalAgentsList((prev) => prev.map((ag) => {
       if (ag.agentStaffId === agentStaffId) {
-        const newStatus = ag.status === 'ACTIVE' ? 'DEACTIVATED' : 'ACTIVE';
+        const isCurrentlyRestricted = ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(ag.status || '').toUpperCase());
+        const newStatus = isCurrentlyRestricted ? 'ACTIVE' : 'RESTRICTED';
+        supabaseClient
+          .from('referral_partners')
+          .update({ status: newStatus })
+          .eq('partner_code', ag.agentStaffId)
+          .then(() => {})
+          .catch(() => {});
         recordAudit({
           module: 'Field Agent Governance',
-          actionType: newStatus === 'ACTIVE' ? 'REACTIVATE_AGENT' : 'DEACTIVATE_AGENT',
+          actionType: newStatus === 'ACTIVE' ? 'UNRESTRICT_AGENT_ACCOUNT' : 'RESTRICT_AGENT_ACCOUNT',
           targetEntity: `${ag.fullName} (${ag.agentStaffId})`,
-          previousValue: ag.status,
+          previousValue: ag.status || 'ACTIVE',
           newValue: newStatus,
-          reason: `Status changed by Manager ${activeStaff.fullName}`,
+          reason: `Account ${newStatus === 'ACTIVE' ? 'unrestricted' : 'restricted'} by ${activeStaff.fullName}`,
         });
-        if (notify) notify('Agent Status Updated', `${ag.fullName} is now ${newStatus}.`, 'info');
+        if (notify) {
+          notify(
+            newStatus === 'ACTIVE' ? 'Agent Account Unrestricted' : 'Agent Account Restricted',
+            newStatus === 'ACTIVE'
+              ? `${ag.fullName} (${ag.agentStaffId}) can now sign in and access their account again.`
+              : `${ag.fullName} (${ag.agentStaffId}) is now restricted and blocked from logging in.`,
+            newStatus === 'ACTIVE' ? 'success' : 'warning'
+          );
+        }
         return { ...ag, status: newStatus };
       }
       return ag;
     }));
+  };
+
+  // =========================================================================
+  // STAFF, MANAGER & FIELD AGENT ACCOUNT RESTRICTION + DELETED ARCHIVE ENGINE
+  // =========================================================================
+  const handleToggleStaffRestriction = (staffMember) => {
+    if (!staffMember?.staffId) return;
+    if (String(staffMember.staffId).toUpperCase() === 'GET-001') {
+      if (notify) notify('Protected Account', 'The primary CEO Executive account (GET-001) cannot be restricted.', 'warning');
+      return;
+    }
+    const isRestricted = ['restricted', 'suspended', 'inactive'].includes(String(staffMember.status || 'active').toLowerCase());
+    const nextStaffStatus = isRestricted ? 'active' : 'restricted';
+    const nextMgrStatus = isRestricted ? 'ACTIVE' : 'RESTRICTED';
+    const targetKey = String(staffMember.staffId).toUpperCase();
+
+    setStaffAccounts((prev) =>
+      prev.map((s) => (String(s.staffId || '').toUpperCase() === targetKey ? { ...s, status: nextStaffStatus } : s))
+    );
+    setRegionalManagersList((prev) =>
+      prev.map((m) => (String(m.staffId || '').toUpperCase() === targetKey ? { ...m, status: nextMgrStatus } : m))
+    );
+
+    supabaseClient
+      .from('staff_accounts')
+      .update({ status: nextStaffStatus, updated_at: new Date().toISOString() })
+      .eq('staff_id', staffMember.staffId)
+      .then(() => {})
+      .catch(() => {});
+    supabaseClient
+      .from('referral_partners')
+      .update({ status: nextMgrStatus })
+      .eq('partner_code', staffMember.staffId)
+      .then(() => {})
+      .catch(() => {});
+
+    recordAudit({
+      module: 'Staff Account Governance',
+      actionType: nextStaffStatus === 'active' ? 'UNRESTRICT_STAFF_ACCOUNT' : 'RESTRICT_STAFF_ACCOUNT',
+      targetEntity: `${staffMember.fullName} (${staffMember.staffId})`,
+      previousValue: staffMember.status || 'active',
+      newValue: nextStaffStatus,
+      reason: `Account ${nextStaffStatus === 'active' ? 'unrestricted' : 'restricted'} by ${activeStaff.fullName}`,
+    });
+
+    if (notify) {
+      notify(
+        nextStaffStatus === 'active' ? 'Account Unrestricted' : 'Account Restricted',
+        nextStaffStatus === 'active'
+          ? `${staffMember.fullName} (${staffMember.staffId}) now has full login access restored.`
+          : `${staffMember.fullName} (${staffMember.staffId}) is restricted and cannot log in until unrestricted.`,
+        nextStaffStatus === 'active' ? 'success' : 'warning'
+      );
+    }
+  };
+
+  const handleToggleManagerRestriction = (mgr) => {
+    if (!mgr?.staffId) return;
+    const isRestricted = ['RESTRICTED', 'SUSPENDED', 'INACTIVE', 'DEACTIVATED'].includes(String(mgr.status || 'ACTIVE').toUpperCase());
+    const nextMgrStatus = isRestricted ? 'ACTIVE' : 'RESTRICTED';
+    const nextStaffStatus = isRestricted ? 'active' : 'restricted';
+    const targetKey = String(mgr.staffId).toUpperCase();
+
+    setRegionalManagersList((prev) =>
+      prev.map((m) => (String(m.staffId || '').toUpperCase() === targetKey ? { ...m, status: nextMgrStatus } : m))
+    );
+    setStaffAccounts((prev) =>
+      prev.map((s) => (String(s.staffId || '').toUpperCase() === targetKey ? { ...s, status: nextStaffStatus } : s))
+    );
+
+    supabaseClient
+      .from('staff_accounts')
+      .update({ status: nextStaffStatus, updated_at: new Date().toISOString() })
+      .eq('staff_id', mgr.staffId)
+      .then(() => {})
+      .catch(() => {});
+    supabaseClient
+      .from('referral_partners')
+      .update({ status: nextMgrStatus })
+      .eq('partner_code', mgr.staffId)
+      .then(() => {})
+      .catch(() => {});
+
+    recordAudit({
+      module: 'Regional Managers Governance',
+      actionType: nextMgrStatus === 'ACTIVE' ? 'UNRESTRICT_MANAGER_ACCOUNT' : 'RESTRICT_MANAGER_ACCOUNT',
+      targetEntity: `${mgr.fullName} (${mgr.staffId})`,
+      previousValue: mgr.status || 'ACTIVE',
+      newValue: nextMgrStatus,
+      reason: `Manager account ${nextMgrStatus === 'ACTIVE' ? 'unrestricted' : 'restricted'} by ${activeStaff.fullName}`,
+    });
+
+    if (notify) {
+      notify(
+        nextMgrStatus === 'ACTIVE' ? 'Manager Unrestricted' : 'Manager Restricted',
+        nextMgrStatus === 'ACTIVE'
+          ? `${mgr.fullName} (${mgr.staffId}) can now log in to their Regional Manager portal again.`
+          : `${mgr.fullName} (${mgr.staffId}) is now restricted and blocked from logging in.`,
+        nextMgrStatus === 'ACTIVE' ? 'success' : 'warning'
+      );
+    }
+  };
+
+  const handleRemoveManagerToArchive = (mgr) => {
+    if (!mgr?.staffId) return;
+    const confirmed = window.confirm(
+      `Remove Regional Manager "${mgr.fullName}" (${mgr.staffId}) from the active system?\n\nTheir complete record will be moved to the Deleted Accounts Archive (not permanently lost), and they will immediately lose login access until restored by an administrator.`
+    );
+    if (!confirmed) return;
+
+    const targetKey = String(mgr.staffId).toUpperCase();
+    const matchedStaff = staffAccounts.find((s) => String(s.staffId || '').toUpperCase() === targetKey) || null;
+    const deletedAt = new Date().toISOString();
+    const deletedBy = `${activeStaff.fullName} (${activeStaff.staffId})`;
+
+    const archiveEntry = {
+      archiveId: `ARCH-MGR-${mgr.staffId}-${Date.now()}`,
+      accountType: 'MANAGER',
+      accountId: mgr.staffId,
+      fullName: mgr.fullName || matchedStaff?.fullName || mgr.staffId,
+      email: mgr.email || matchedStaff?.email || '',
+      phone: mgr.phone || matchedStaff?.phone || '',
+      roleTitle: matchedStaff?.position || 'Regional Territory Manager',
+      territoryOrDepartment: mgr.territoryName || mgr.assignedDistricts || 'Regional Operations',
+      previousStatus: mgr.status || 'ACTIVE',
+      deletedAt,
+      deletedBy,
+      originalManagerRecord: { ...mgr },
+      originalStaffRecord: matchedStaff ? { ...matchedStaff } : null,
+    };
+
+    setDeletedAccountsArchive((prev) => [archiveEntry, ...(Array.isArray(prev) ? prev : [])]);
+    setRegionalManagersList((prev) => prev.filter((m) => String(m.staffId || '').toUpperCase() !== targetKey));
+    setStaffAccounts((prev) => prev.filter((s) => String(s.staffId || '').toUpperCase() !== targetKey));
+
+    supabaseClient
+      .from('staff_accounts')
+      .update({ status: 'deleted', updated_at: deletedAt })
+      .eq('staff_id', mgr.staffId)
+      .then(() => {})
+      .catch(() => {});
+    supabaseClient
+      .from('referral_partners')
+      .update({ status: 'DELETED' })
+      .eq('partner_code', mgr.staffId)
+      .then(() => {})
+      .catch(() => {});
+
+    recordAudit({
+      module: 'Regional Managers Governance',
+      actionType: 'ARCHIVE_MANAGER_ACCOUNT',
+      targetEntity: `${mgr.fullName} (${mgr.staffId})`,
+      previousValue: mgr.status || 'ACTIVE',
+      newValue: 'ARCHIVED_DELETED',
+      reason: `Removed and transferred to Deleted Accounts Archive by ${deletedBy}`,
+    });
+
+    if (notify) {
+      notify(
+        'Manager Moved to Archive',
+        `${mgr.fullName} (${mgr.staffId}) was removed from active managers and archived. You can restore them anytime from Deleted Accounts Archive.`,
+        'info'
+      );
+    }
+  };
+
+  const handleRemoveAgentToArchive = (agent) => {
+    if (!agent?.agentStaffId) return;
+    const confirmed = window.confirm(
+      `Remove Field Agent "${agent.fullName}" (${agent.agentStaffId}) from the active system?\n\nTheir complete record will be moved to the Deleted Accounts Archive (not permanently lost), and they will immediately lose mobile login access until restored.`
+    );
+    if (!confirmed) return;
+
+    const targetKey = String(agent.agentStaffId).toUpperCase();
+    const deletedAt = new Date().toISOString();
+    const deletedBy = `${activeStaff.fullName} (${activeStaff.staffId})`;
+
+    const archiveEntry = {
+      archiveId: `ARCH-AGT-${agent.agentStaffId}-${Date.now()}`,
+      accountType: 'AGENT',
+      accountId: agent.agentStaffId,
+      fullName: agent.fullName || agent.agentStaffId,
+      email: agent.email || '',
+      phone: agent.phone || '',
+      roleTitle: 'Field Acquisition Agent',
+      territoryOrDepartment: agent.assignedDistricts || agent.territoryName || agent.managerName || 'Field Operations',
+      previousStatus: agent.status || 'ACTIVE',
+      deletedAt,
+      deletedBy,
+      originalAgentRecord: { ...agent },
+    };
+
+    setDeletedAccountsArchive((prev) => [archiveEntry, ...(Array.isArray(prev) ? prev : [])]);
+    setRegionalAgentsList((prev) => prev.filter((a) => String(a.agentStaffId || '').toUpperCase() !== targetKey));
+    setStaffAccounts((prev) => prev.filter((s) => String(s.staffId || '').toUpperCase() !== targetKey));
+
+    supabaseClient
+      .from('referral_partners')
+      .update({ status: 'DELETED' })
+      .eq('partner_code', agent.agentStaffId)
+      .then(() => {})
+      .catch(() => {});
+    supabaseClient
+      .from('staff_accounts')
+      .update({ status: 'deleted', updated_at: deletedAt })
+      .eq('staff_id', agent.agentStaffId)
+      .then(() => {})
+      .catch(() => {});
+
+    recordAudit({
+      module: 'Field Agent Governance',
+      actionType: 'ARCHIVE_AGENT_ACCOUNT',
+      targetEntity: `${agent.fullName} (${agent.agentStaffId})`,
+      previousValue: agent.status || 'ACTIVE',
+      newValue: 'ARCHIVED_DELETED',
+      reason: `Removed and transferred to Deleted Accounts Archive by ${deletedBy}`,
+    });
+
+    if (notify) {
+      notify(
+        'Field Agent Moved to Archive',
+        `${agent.fullName} (${agent.agentStaffId}) was removed from active field agents and archived.`,
+        'info'
+      );
+    }
+  };
+
+  const handleRemoveStaffToArchive = (staffMember) => {
+    if (!staffMember?.staffId) return;
+    if (String(staffMember.staffId).toUpperCase() === 'GET-001') {
+      if (notify) notify('Protected Account', 'The primary CEO Executive account (GET-001) cannot be removed.', 'warning');
+      return;
+    }
+    const targetKey = String(staffMember.staffId).toUpperCase();
+    const matchedMgr = regionalManagersList.find((m) => String(m.staffId || '').toUpperCase() === targetKey) || null;
+    if (matchedMgr) {
+      handleRemoveManagerToArchive(matchedMgr);
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Remove Staff Member "${staffMember.fullName}" (${staffMember.staffId}) from the active system?\n\nTheir complete record will be moved to the Deleted Accounts Archive (not permanently lost), and they will immediately lose login access until restored.`
+    );
+    if (!confirmed) return;
+
+    const deletedAt = new Date().toISOString();
+    const deletedBy = `${activeStaff.fullName} (${activeStaff.staffId})`;
+
+    const archiveEntry = {
+      archiveId: `ARCH-STF-${staffMember.staffId}-${Date.now()}`,
+      accountType: 'STAFF',
+      accountId: staffMember.staffId,
+      fullName: staffMember.fullName || staffMember.name || staffMember.staffId,
+      email: staffMember.email || '',
+      phone: staffMember.phone || '',
+      roleTitle: staffMember.position || staffMember.roleTier || 'Staff Member',
+      territoryOrDepartment: staffMember.department || 'GETIT HQ Operations',
+      previousStatus: staffMember.status || 'active',
+      deletedAt,
+      deletedBy,
+      originalStaffRecord: { ...staffMember },
+    };
+
+    setDeletedAccountsArchive((prev) => [archiveEntry, ...(Array.isArray(prev) ? prev : [])]);
+    setStaffAccounts((prev) => prev.filter((s) => String(s.staffId || '').toUpperCase() !== targetKey));
+
+    supabaseClient
+      .from('staff_accounts')
+      .update({ status: 'deleted', updated_at: deletedAt })
+      .eq('staff_id', staffMember.staffId)
+      .then(() => {})
+      .catch(() => {});
+
+    recordAudit({
+      module: 'Staff Account Governance',
+      actionType: 'ARCHIVE_STAFF_ACCOUNT',
+      targetEntity: `${staffMember.fullName} (${staffMember.staffId})`,
+      previousValue: staffMember.status || 'active',
+      newValue: 'ARCHIVED_DELETED',
+      reason: `Removed and transferred to Deleted Accounts Archive by ${deletedBy}`,
+    });
+
+    if (notify) {
+      notify(
+        'Staff Member Moved to Archive',
+        `${staffMember.fullName} (${staffMember.staffId}) was removed from active staff and saved in the Deleted Accounts Archive.`,
+        'info'
+      );
+    }
+  };
+
+  const handleRestoreDeletedAccount = (archiveRecord) => {
+    if (!archiveRecord) return;
+    const targetKey = String(archiveRecord.accountId || '').toUpperCase();
+    const nowIso = new Date().toISOString();
+
+    if (archiveRecord.accountType === 'MANAGER') {
+      const restoredMgr = {
+        ...(archiveRecord.originalManagerRecord || {
+          id: `mgr-${Date.now()}`,
+          staffId: archiveRecord.accountId,
+          fullName: archiveRecord.fullName,
+          email: archiveRecord.email,
+          phone: archiveRecord.phone,
+          territoryName: archiveRecord.territoryOrDepartment || 'Regional Hub',
+          assignedDistricts: archiveRecord.territoryOrDepartment || 'Assigned Territory',
+        }),
+        status: 'ACTIVE',
+      };
+      setRegionalManagersList((prev) =>
+        prev.some((m) => String(m.staffId || '').toUpperCase() === targetKey)
+          ? prev.map((m) => (String(m.staffId || '').toUpperCase() === targetKey ? restoredMgr : m))
+          : [restoredMgr, ...prev]
+      );
+
+      if (archiveRecord.originalStaffRecord) {
+        const restoredStaff = { ...archiveRecord.originalStaffRecord, status: 'active' };
+        setStaffAccounts((prev) =>
+          prev.some((s) => String(s.staffId || '').toUpperCase() === targetKey)
+            ? prev.map((s) => (String(s.staffId || '').toUpperCase() === targetKey ? restoredStaff : s))
+            : [...prev, restoredStaff]
+        );
+      }
+
+      supabaseClient
+        .from('staff_accounts')
+        .update({ status: 'active', updated_at: nowIso })
+        .eq('staff_id', archiveRecord.accountId)
+        .then(() => {})
+        .catch(() => {});
+      supabaseClient
+        .from('referral_partners')
+        .update({ status: 'ACTIVE' })
+        .eq('partner_code', archiveRecord.accountId)
+        .then(() => {})
+        .catch(() => {});
+    } else if (archiveRecord.accountType === 'AGENT') {
+      const restoredAgent = {
+        ...(archiveRecord.originalAgentRecord || {
+          id: `agt-${Date.now()}`,
+          agentStaffId: archiveRecord.accountId,
+          fullName: archiveRecord.fullName,
+          email: archiveRecord.email,
+          phone: archiveRecord.phone,
+          assignedDistricts: archiveRecord.territoryOrDepartment || 'Assigned Districts',
+          approvalStatus: 'APPROVED',
+        }),
+        status: 'ACTIVE',
+      };
+      setRegionalAgentsList((prev) =>
+        prev.some((a) => String(a.agentStaffId || '').toUpperCase() === targetKey)
+          ? prev.map((a) => (String(a.agentStaffId || '').toUpperCase() === targetKey ? restoredAgent : a))
+          : [restoredAgent, ...prev]
+      );
+      supabaseClient
+        .from('referral_partners')
+        .update({ status: 'ACTIVE' })
+        .eq('partner_code', archiveRecord.accountId)
+        .then(() => {})
+        .catch(() => {});
+    } else {
+      const restoredStaff = {
+        ...(archiveRecord.originalStaffRecord || {
+          id: `staff-${archiveRecord.accountId}`,
+          staffId: archiveRecord.accountId,
+          fullName: archiveRecord.fullName,
+          email: archiveRecord.email,
+          phone: archiveRecord.phone,
+          position: archiveRecord.roleTitle || 'Staff Member',
+          department: archiveRecord.territoryOrDepartment || 'GETIT Operations',
+          roleTier: 'OPERATIONS',
+        }),
+        status: 'active',
+      };
+      setStaffAccounts((prev) =>
+        prev.some((s) => String(s.staffId || '').toUpperCase() === targetKey)
+          ? prev.map((s) => (String(s.staffId || '').toUpperCase() === targetKey ? restoredStaff : s))
+          : [...prev, restoredStaff]
+      );
+      supabaseClient
+        .from('staff_accounts')
+        .update({ status: 'active', updated_at: nowIso })
+        .eq('staff_id', archiveRecord.accountId)
+        .then(() => {})
+        .catch(() => {});
+    }
+
+    setDeletedAccountsArchive((prev) => prev.filter((r) => r.archiveId !== archiveRecord.archiveId));
+
+    recordAudit({
+      module: 'Deleted Accounts Archive',
+      actionType: 'RESTORE_ARCHIVED_ACCOUNT',
+      targetEntity: `${archiveRecord.fullName} (${archiveRecord.accountId})`,
+      previousValue: 'ARCHIVED_DELETED',
+      newValue: 'ACTIVE',
+      reason: `Restored from Deleted Accounts Archive by ${activeStaff.fullName} (${activeStaff.staffId})`,
+    });
+
+    if (notify) {
+      notify(
+        'Account Restored',
+        `${archiveRecord.fullName} (${archiveRecord.accountId}) has been restored to the active system with login access re-enabled.`,
+        'success'
+      );
+    }
   };
 
   const handleSubmitMobileStore = (e) => {
@@ -4952,6 +5434,20 @@ export default function AdminDashboard() {
                   return;
                 }
 
+                // 0. Block archived / deleted accounts immediately
+                const archivedMatch = deletedAccountsArchive.find(
+                  (rec) =>
+                    String(rec.accountId || '').toUpperCase() === inputTrim ||
+                    (rec.email && rec.email.toLowerCase() === inputTrim.toLowerCase()) ||
+                    (rec.phone && rec.phone.replace(/\s+/g, '') === inputTrim.replace(/\s+/g, ''))
+                );
+                if (archivedMatch) {
+                  setLoginErrorMsg(
+                    `Access denied: Account ${archivedMatch.accountId} has been removed from the active system. Contact GETIT HQ to restore access.`
+                  );
+                  return;
+                }
+
                 // 1. Check Staff Accounts (local + live Supabase fallback for cross-device login)
                 let matched = staffAccounts.find(
                   (s) => s.staffId.toUpperCase() === inputTrim || (s.email && s.email.toLowerCase() === inputTrim.toLowerCase())
@@ -4965,6 +5461,13 @@ export default function AdminDashboard() {
                       .limit(1)
                       .maybeSingle();
                     if (dbStaff) {
+                      const dbStatusLower = String(dbStaff.status || 'active').toLowerCase();
+                      if (dbStatusLower === 'deleted') {
+                        setLoginErrorMsg(
+                          `Access denied: Account ${dbStaff.staff_id} has been removed from the active system. Contact GETIT HQ to restore access.`
+                        );
+                        return;
+                      }
                       const p = typeof dbStaff.payload === 'string' ? (() => { try { return JSON.parse(dbStaff.payload); } catch { return {}; } })() : dbStaff.payload || {};
                       matched = {
                         ...p,
@@ -4990,8 +5493,15 @@ export default function AdminDashboard() {
                 }
 
                 if (matched) {
-                  if (String(matched.status || 'active').toLowerCase() === 'suspended' || String(matched.status || '').toLowerCase() === 'inactive') {
-                    setLoginErrorMsg(`Access revoked: ${matched.staffId} is currently suspended by HQ.`);
+                  const matchedStatus = String(matched.status || 'active').toLowerCase();
+                  if (matchedStatus === 'deleted') {
+                    setLoginErrorMsg(`Access denied: Account ${matched.staffId} has been removed from the active system.`);
+                    return;
+                  }
+                  if (['restricted', 'suspended', 'inactive', 'deactivated'].includes(matchedStatus)) {
+                    setLoginErrorMsg(
+                      `Account restricted: ${matched.staffId} is currently restricted by a GETIT Administrator and cannot log in until unrestricted.`
+                    );
                     return;
                   }
                   const expectedStaffPwd = matched.password || getPersonUniquePassword(matched, 'STAFF');
@@ -5010,8 +5520,15 @@ export default function AdminDashboard() {
                   (a) => a.agentStaffId?.toUpperCase() === inputTrim || a.phone?.replace(/\s+/g, '') === inputTrim.replace(/\s+/g, '')
                 );
                 if (matchedAgent) {
-                  if (String(matchedAgent.status || '').toUpperCase() === 'SUSPENDED') {
-                    setLoginErrorMsg(`Access revoked: Agent ${matchedAgent.agentStaffId} is suspended.`);
+                  const agentStatusUpper = String(matchedAgent.status || 'ACTIVE').toUpperCase();
+                  if (agentStatusUpper === 'DELETED') {
+                    setLoginErrorMsg(`Access denied: Field Agent ${matchedAgent.agentStaffId} has been removed from the active system.`);
+                    return;
+                  }
+                  if (['RESTRICTED', 'SUSPENDED', 'DEACTIVATED', 'INACTIVE'].includes(agentStatusUpper)) {
+                    setLoginErrorMsg(
+                      `Account restricted: Field Agent ${matchedAgent.agentStaffId} is currently restricted by a GETIT Administrator and cannot log in until unrestricted.`
+                    );
                     return;
                   }
                   const expectedAgentPwd = matchedAgent.password || getPersonUniquePassword(matchedAgent, 'AGENT');
@@ -5379,6 +5896,7 @@ export default function AdminDashboard() {
         { id: 'merchant_management', title: '🏪 Verified Shops & Stores', shortTitle: 'Shops Directory', badge: unifiedStores.length, badgeColor: '#10B981' },
         { id: 'staff_access', title: '👥 Staff & Operations Team', shortTitle: 'Staff Team', badge: staffAccounts.length, badgeColor: '#6366F1' },
         { id: 'staff_enrollment', title: '📝 Staff Enrollment', shortTitle: 'Staff Enrollment', badge: managementApplications.filter((a) => !a.status || a.status === 'PENDING_REVIEW').length, badgeColor: '#EC4899' },
+        { id: 'deleted_accounts_archive', title: '🗄️ Deleted Accounts Archive', shortTitle: 'Deleted Archive', badge: deletedAccountsArchive.length, badgeColor: '#DC2626' },
         { id: 'finance_dashboard', title: '🏦 Financial Settlements & Escrow', shortTitle: 'Finance & Float' },
       ],
     },
@@ -5414,6 +5932,8 @@ export default function AdminDashboard() {
       ? { id: 'staff_access', title: 'Staff & Operations Team Directory', subtitle: 'Manage operational personnel, departmental assignments, and granular RBAC permissions across all modules', icon: '👥' }
       : activeDashboardId === 'staff_enrollment'
       ? { id: 'staff_enrollment', title: 'Staff Enrollment & Recruitment Command Portal', subtitle: 'Review all 21 screening answers, attached PDF CVs, screening evaluations, and onboard new Regional Managers', icon: '📝' }
+      : activeDashboardId === 'deleted_accounts_archive'
+      ? { id: 'deleted_accounts_archive', title: 'Deleted Accounts Archive', subtitle: 'View, audit, and restore removed Regional Managers, Field Agents, and Staff Members without losing historical records', icon: '🗄️' }
       : CENTRAL_DASHBOARD_MODULES.find((m) => m.id === activeDashboardId) || CENTRAL_DASHBOARD_MODULES[0];
 
   const chartPoints = [
@@ -11549,7 +12069,7 @@ export default function AdminDashboard() {
                     const agentWrong = agentStores.filter(s => shopAuditDecisions[s.id]?.status === 'FLAGGED_WRONG').length;
                     const agentPending = agentStores.filter(s => !shopAuditDecisions[s.id]).length;
                     const target = agent.monthlyTargetStores || 25;
-                    const isDeactivated = agent.status === 'DEACTIVATED';
+                    const isDeactivated = ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED', 'INACTIVE'].includes(String(agent.status || 'ACTIVE').toUpperCase());
 
                     return (
                       <div
@@ -11567,7 +12087,7 @@ export default function AdminDashboard() {
                         <div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                             <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 8px', borderRadius: '4px', background: isDeactivated ? '#FEE2E2' : '#DCFCE7', color: isDeactivated ? '#B91C1C' : '#15803D' }}>
-                              {isDeactivated ? '● DEACTIVATED' : '● ACTIVE AGENT'}
+                              {isDeactivated ? '🚫 RESTRICTED' : '● ACTIVE AGENT'}
                             </span>
                             <span style={{ fontSize: '11px', fontWeight: 800, color: '#0F766E' }}>
                               ID: {agent.agentStaffId}
@@ -11666,23 +12186,42 @@ export default function AdminDashboard() {
                             </button>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleToggleAgentStatus(agent.agentStaffId)}
-                            style={{
-                              width: '100%',
-                              padding: '8px 12px',
-                              borderRadius: '8px',
-                              background: isDeactivated ? '#DCFCE7' : '#FEE2E2',
-                              border: `1px solid ${isDeactivated ? '#86EFAC' : '#FCA5A5'}`,
-                              color: isDeactivated ? '#15803D' : '#B91C1C',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {isDeactivated ? '✅ Reactivate Agent' : '❌ Deactivate Agent'}
-                          </button>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAgentStatus(agent.agentStaffId)}
+                              style={{
+                                flex: 1,
+                                padding: '8px 10px',
+                                borderRadius: '8px',
+                                background: isDeactivated ? '#DCFCE7' : '#FEF3C7',
+                                border: `1px solid ${isDeactivated ? '#86EFAC' : '#FDE68A'}`,
+                                color: isDeactivated ? '#15803D' : '#92400E',
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {isDeactivated ? '🔓 Unrestrict Account' : '🔒 Restrict Account'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveAgentToArchive(agent)}
+                              style={{
+                                flex: 1,
+                                padding: '8px 10px',
+                                borderRadius: '8px',
+                                background: '#FEE2E2',
+                                border: '1px solid #FCA5A5',
+                                color: '#B91C1C',
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              🗑️ Remove Field Agent
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -20631,6 +21170,30 @@ export default function AdminDashboard() {
                       <option value="Finance">Finance & Settlements</option>
                     </select>
 
+                    <button
+                      type="button"
+                      onClick={() => setActiveDashboardId('deleted_accounts_archive')}
+                      style={{
+                        padding: '7px 13px',
+                        borderRadius: '8px',
+                        border: '1.5px solid #FCA5A5',
+                        background: '#FEF2F2',
+                        color: '#B91C1C',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        cursor: 'pointer',
+                      }}
+                      title="Open Deleted Accounts Archive to view or restore removed accounts"
+                    >
+                      <span>🗄️ Deleted Archive</span>
+                      <span style={{ fontSize: '10px', background: '#DC2626', color: '#FFFFFF', padding: '1px 6px', borderRadius: '999px', fontWeight: 900 }}>
+                        {deletedAccountsArchive.length}
+                      </span>
+                    </button>
+
                     {(activeStaff.roleTier === 'CEO' || activeStaff.roleTier === 'SUPER_ADMIN') && (
                       <button
                         type="button"
@@ -20687,16 +21250,18 @@ export default function AdminDashboard() {
                     })
                     .map((st, idx) => {
                       const isSelected = st.staffId === selectedStaffForMatrix;
+                      const isStaffRestricted = ['restricted', 'suspended', 'inactive', 'deactivated'].includes(String(st.status || 'active').toLowerCase());
+                      const isPrimaryCeo = String(st.staffId || '').toUpperCase() === 'GET-001';
                       const pastelBgs = ['#FCF5E3', '#EBF8F0', '#F6F2E9', '#EAF6F3', '#FBF0EC'];
                       return (
                         <div
                           key={st.staffId}
                           onClick={() => setSelectedStaffForMatrix(st.staffId)}
                           style={{
-                            background: pastelBgs[idx % pastelBgs.length],
+                            background: isStaffRestricted ? '#FEF2F2' : pastelBgs[idx % pastelBgs.length],
                             borderRadius: '14px',
                             padding: '16px',
-                            border: isSelected ? '2px solid #0D9488' : `1px solid ${BRAND.borderWarm}`,
+                            border: isSelected ? '2px solid #0D9488' : isStaffRestricted ? '1.5px solid #FCA5A5' : `1px solid ${BRAND.borderWarm}`,
                             cursor: 'pointer',
                             position: 'relative',
                             transition: 'all 0.15s ease',
@@ -20707,8 +21272,8 @@ export default function AdminDashboard() {
                             <span style={{ fontSize: '11px', fontWeight: 800, color: BRAND.logoDeepGreen, background: '#FFFFFF', padding: '2px 8px', borderRadius: '999px', border: '1px solid #E2E8F0' }}>
                               {st.staffId}
                             </span>
-                            <span style={{ fontSize: '10px', fontWeight: 800, color: '#15803D', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                              ● Active
+                            <span style={{ fontSize: '10px', fontWeight: 800, color: isStaffRestricted ? '#B91C1C' : '#15803D', display: 'inline-flex', alignItems: 'center', gap: '3px', background: isStaffRestricted ? '#FEE2E2' : 'transparent', padding: isStaffRestricted ? '2px 7px' : 0, borderRadius: '999px' }}>
+                              {isStaffRestricted ? '🚫 Restricted' : '● Active'}
                             </span>
                           </div>
                           <div style={{ fontSize: '14px', fontWeight: 800, color: BRAND.logoDeepGreen, marginTop: '8px' }}>
@@ -20805,6 +21370,53 @@ export default function AdminDashboard() {
                               >
                                 <span>📱 View Agent Mobile</span>
                               </button>
+                            )}
+
+                            {!isPrimaryCeo && (
+                              <div style={{ display: 'flex', gap: '5px', marginTop: '2px' }}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleStaffRestriction(st);
+                                  }}
+                                  style={{
+                                    flex: 1,
+                                    padding: '6px 6px',
+                                    borderRadius: '6px',
+                                    background: isStaffRestricted ? '#DCFCE7' : '#FEF3C7',
+                                    border: `1px solid ${isStaffRestricted ? '#86EFAC' : '#FDE68A'}`,
+                                    color: isStaffRestricted ? '#15803D' : '#92400E',
+                                    fontSize: '10px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                  title={isStaffRestricted ? 'Unrestrict this account to restore login access' : 'Restrict this account to block login access'}
+                                >
+                                  {isStaffRestricted ? '🔓 Unrestrict' : '🔒 Restrict'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRemoveStaffToArchive(st);
+                                  }}
+                                  style={{
+                                    flex: 1,
+                                    padding: '6px 6px',
+                                    borderRadius: '6px',
+                                    background: '#FEE2E2',
+                                    border: '1px solid #FCA5A5',
+                                    color: '#B91C1C',
+                                    fontSize: '10px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                  title="Remove staff member and move to Deleted Accounts Archive"
+                                >
+                                  🗑️ Remove Staff
+                                </button>
+                              </div>
                             )}
                           </div>
 
@@ -20924,6 +21536,17 @@ export default function AdminDashboard() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
               {renderManagementApplicationsInbox()}
             </div>
+          )}
+
+          {/* =================================================================
+              MODULE: DELETED ACCOUNTS ARCHIVE (SOFT-DELETED MANAGERS, AGENTS & STAFF)
+              ================================================================= */}
+          {activeDashboardId === 'deleted_accounts_archive' && (
+            <DeletedAccountsArchiveView
+              archive={deletedAccountsArchive}
+              onRestore={handleRestoreDeletedAccount}
+              brand={BRAND}
+            />
           )}
 
           {/* =================================================================
@@ -23109,14 +23732,15 @@ export default function AdminDashboard() {
               const territoryAgents = regionalAgentsList.filter(a => a.managerId === mgr.staffId || a.territoryId === mgr.territoryId);
               const mgrAgentIds = territoryAgents.map(a => a.agentStaffId).filter(Boolean);
               const territoryStores = unifiedStores.filter(s => s.agentStaffId && !s.agentStaffId.startsWith('HQ-') && mgrAgentIds.includes(s.agentStaffId));
+              const isMgrRestricted = ['RESTRICTED', 'SUSPENDED', 'INACTIVE', 'DEACTIVATED'].includes(String(mgr.status || 'ACTIVE').toUpperCase());
               return (
                 <div
                   key={mgr.id}
                   style={{
                     padding: '20px',
                     borderRadius: '16px',
-                    background: '#F8FAF9',
-                    border: `1.5px solid ${BRAND.cardBorder}`,
+                    background: isMgrRestricted ? '#FEF2F2' : '#F8FAF9',
+                    border: isMgrRestricted ? '1.5px solid #FCA5A5' : `1.5px solid ${BRAND.cardBorder}`,
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
@@ -23129,7 +23753,9 @@ export default function AdminDashboard() {
                       <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '999px', background: '#CCFBF1', color: '#0F766E' }}>
                         {mgr.territoryName}
                       </span>
-                      <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#15803D' }}>● ACTIVE</span>
+                      <span style={{ fontSize: '10.5px', fontWeight: 800, color: isMgrRestricted ? '#B91C1C' : '#15803D', background: isMgrRestricted ? '#FEE2E2' : 'transparent', padding: isMgrRestricted ? '2px 8px' : 0, borderRadius: '999px' }}>
+                        {isMgrRestricted ? '🚫 RESTRICTED' : '● ACTIVE'}
+                      </span>
                     </div>
 
                     <h4 style={{ fontSize: '16px', fontWeight: 900, color: BRAND.textHeading, margin: '10px 0 2px 0' }}>
@@ -23214,6 +23840,43 @@ export default function AdminDashboard() {
                     >
                       <span>📜 View Live Activity Trail</span>
                     </button>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleManagerRestriction(mgr)}
+                        style={{
+                          flex: 1,
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          background: isMgrRestricted ? '#DCFCE7' : '#FEF3C7',
+                          border: `1px solid ${isMgrRestricted ? '#86EFAC' : '#FDE68A'}`,
+                          color: isMgrRestricted ? '#15803D' : '#92400E',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {isMgrRestricted ? '🔓 Unrestrict Account' : '🔒 Restrict Account'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveManagerToArchive(mgr)}
+                        style={{
+                          flex: 1,
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          background: '#FEE2E2',
+                          border: '1px solid #FCA5A5',
+                          color: '#B91C1C',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        🗑️ Remove Manager
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -23481,18 +24144,48 @@ export default function AdminDashboard() {
                                 {formatNaira((agentShopsCount || agent.totalOnboarded || 0) * 5000)}
                               </td>
                               <td style={{ padding: '10px', textAlign: 'center' }}>
-                                <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', background: agent.status === 'ACTIVE' ? '#DCFCE7' : '#FEF3C7', color: agent.status === 'ACTIVE' ? '#15803D' : '#B45309' }}>
-                                  {agent.status}
-                                </span>
+                                {(() => {
+                                  const isAgRestricted = ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED', 'INACTIVE'].includes(String(agent.status || 'ACTIVE').toUpperCase());
+                                  return (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', background: isAgRestricted ? '#FEE2E2' : agent.status === 'ACTIVE' ? '#DCFCE7' : '#FEF3C7', color: isAgRestricted ? '#B91C1C' : agent.status === 'ACTIVE' ? '#15803D' : '#B45309' }}>
+                                      {isAgRestricted ? '🚫 RESTRICTED' : agent.status}
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td style={{ padding: '10px', textAlign: 'center' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedAgentDossier(agent)}
-                                  style={{ padding: '4px 8px', borderRadius: '4px', background: '#F0FDFA', border: '1px solid #99F6E4', color: '#0F766E', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                                >
-                                  📋 Dossier
-                                </button>
+                                <div style={{ display: 'inline-flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedAgentDossier(agent)}
+                                    style={{ padding: '4px 8px', borderRadius: '4px', background: '#F0FDFA', border: '1px solid #99F6E4', color: '#0F766E', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                                  >
+                                    📋 Dossier
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleAgentStatus(agent.agentStaffId)}
+                                    style={{
+                                      padding: '4px 8px',
+                                      borderRadius: '4px',
+                                      background: ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '#DCFCE7' : '#FEF3C7',
+                                      border: `1px solid ${['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '#86EFAC' : '#FDE68A'}`,
+                                      color: ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '#15803D' : '#92400E',
+                                      fontSize: '11px',
+                                      fontWeight: 800,
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    {['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '🔓 Unrestrict' : '🔒 Restrict'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveAgentToArchive(agent)}
+                                    style={{ padding: '4px 8px', borderRadius: '4px', background: '#FEE2E2', border: '1px solid #FCA5A5', color: '#B91C1C', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}
+                                  >
+                                    🗑️ Remove Agent
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -24164,20 +24857,25 @@ export default function AdminDashboard() {
 
                     {/* 8. Mobile Status */}
                     <td style={{ padding: '14px 12px', textAlign: 'center' }}>
-                      <span
-                        style={{
-                          fontSize: '10.5px',
-                          fontWeight: 800,
-                          padding: '4px 10px',
-                          borderRadius: '999px',
-                          background: agent.approvalStatus === 'APPROVED' ? '#DCFCE7' : '#FEF3C7',
-                          color: agent.approvalStatus === 'APPROVED' ? '#15803D' : '#B45309',
-                          border: `1px solid ${agent.approvalStatus === 'APPROVED' ? '#86EFAC' : '#FDE68A'}`,
-                          display: 'inline-block',
-                        }}
-                      >
-                        {agent.approvalStatus === 'APPROVED' ? '● Mobile Ready' : '⏳ Awaiting Approval'}
-                      </span>
+                      {(() => {
+                        const isAgentRestricted = ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED', 'INACTIVE'].includes(String(agent.status || 'ACTIVE').toUpperCase());
+                        return (
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 800,
+                              padding: '4px 10px',
+                              borderRadius: '999px',
+                              background: isAgentRestricted ? '#FEE2E2' : agent.approvalStatus === 'APPROVED' ? '#DCFCE7' : '#FEF3C7',
+                              color: isAgentRestricted ? '#B91C1C' : agent.approvalStatus === 'APPROVED' ? '#15803D' : '#B45309',
+                              border: `1px solid ${isAgentRestricted ? '#FCA5A5' : agent.approvalStatus === 'APPROVED' ? '#86EFAC' : '#FDE68A'}`,
+                              display: 'inline-block',
+                            }}
+                          >
+                            {isAgentRestricted ? '🚫 Restricted' : agent.approvalStatus === 'APPROVED' ? '● Mobile Ready' : '⏳ Awaiting Approval'}
+                          </span>
+                        );
+                      })()}
                     </td>
 
                     {/* 9. Actions: Enter Agent Dashboard + Activity Log + Full Dossier */}
@@ -24258,6 +24956,50 @@ export default function AdminDashboard() {
                           title="View full agent details and credentials"
                         >
                           <span>📋 Full Details</span>
+                        </button>
+
+                        {/* 3b. Restrict / Unrestrict Field Agent */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleAgentStatus(agent.agentStaffId);
+                          }}
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            background: ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '#DCFCE7' : '#FEF3C7',
+                            border: `1px solid ${['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '#86EFAC' : '#FDE68A'}`,
+                            color: ['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '#15803D' : '#92400E',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                          title="Restrict or unrestrict this Field Agent account"
+                        >
+                          {['RESTRICTED', 'DEACTIVATED', 'SUSPENDED'].includes(String(agent.status || '').toUpperCase()) ? '🔓 Unrestrict' : '🔒 Restrict'}
+                        </button>
+
+                        {/* 3c. Remove Field Agent to Deleted Accounts Archive */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveAgentToArchive(agent);
+                          }}
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            background: '#FEE2E2',
+                            border: '1px solid #FCA5A5',
+                            color: '#B91C1C',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                          title="Remove Field Agent and move to Deleted Accounts Archive"
+                        >
+                          <span>🗑️ Remove Agent</span>
                         </button>
 
                         {/* 4. Call Bridge */}
