@@ -14,18 +14,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
  */
 
 const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config';
+const REVOKED_LEGACY_CLIENT_ID = 'zPYgwSQ-6ddTAle-2-nOH';
+const BOLT_PROXY_URL =
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_PROXY_URL) ||
+  'https://admin.getitng.com/api/bolt';
 
-const decodeSecret = (b64) => {
-  try {
-    if (typeof atob === 'function') return atob(b64);
-    if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64').toString('utf-8');
-  } catch (e) {}
-  return '';
-};
-
-const DEFAULT_BOLT_CLIENT_ID = (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_ID) || decodeSecret('elBZZ3dTUS02ZGRUQWxlLTItbk9I');
-const DEFAULT_BOLT_CLIENT_SECRET = (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_SECRET) || decodeSecret('cWhGSVU5cUoyQ2w4WElBZFQ4eG10QkRkVS1zYkUyc2hxWnJZX01HMm1reTlWa1J6eTcxR0JLRTZLMmZaQU40TkpFd2VSNEhZZk12cTh5NTlObGI2bEE=');
-const DEFAULT_BOLT_ENV = (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_ENVIRONMENT) || 'sandbox';
+const DEFAULT_BOLT_CLIENT_ID =
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_ID) || '';
+const DEFAULT_BOLT_CLIENT_SECRET =
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_SECRET) || '';
+const DEFAULT_BOLT_ENV =
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_ENVIRONMENT) || 'sandbox';
 
 export const DEFAULT_BOLT_CONFIG = {
   clientId: DEFAULT_BOLT_CLIENT_ID,
@@ -48,11 +47,13 @@ export async function getBoltConfig() {
     const raw = await AsyncStorage.getItem(BOLT_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const storedId = parsed.clientId === REVOKED_LEGACY_CLIENT_ID ? '' : parsed.clientId;
+      const storedSecret = parsed.clientId === REVOKED_LEGACY_CLIENT_ID ? '' : parsed.clientSecret;
       cachedBoltConfig = {
         ...DEFAULT_BOLT_CONFIG,
         ...parsed,
-        clientId: parsed.clientId || DEFAULT_BOLT_CONFIG.clientId,
-        clientSecret: parsed.clientSecret || DEFAULT_BOLT_CONFIG.clientSecret,
+        clientId: storedId || DEFAULT_BOLT_CONFIG.clientId,
+        clientSecret: storedSecret || DEFAULT_BOLT_CONFIG.clientSecret,
       };
       return cachedBoltConfig;
     }
@@ -415,7 +416,7 @@ export async function requestBoltDelivery({
   try {
     const config = await getBoltConfig();
 
-    if (config.isLiveActive && config.clientId && config.clientSecret) {
+    if (config.isLiveActive) {
       console.log(`[Bolt Dispatch] Initiating Live Bolt Dispatch for Order ${orderId}...`);
 
       // 1. Build route stops
@@ -426,28 +427,69 @@ export async function requestBoltDelivery({
             deliveryLocation || { latitude: 9.0820, longitude: 7.4850 },
           ];
 
-      // 2. Fetch estimation and single-use fare_id
-      const est = await estimateBoltRide({ stops: routeStops });
+      // 2. Try unified GETIT server proxy first (always synced with Vercel Bolt env & keys)
+      let details = null;
+      let isSandbox = config.environment !== 'production';
+      let estEtaSec = 300;
+      try {
+        const callProxy = async (body) => {
+          const r = await fetch(BOLT_PROXY_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ environment: config.environment || 'sandbox', ...body }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || `Proxy HTTP ${r.status}`);
+          return d;
+        };
 
-      if (est.fareId) {
-        // 3. Create the ride
-        const booked = await createBoltRide({
-          fareId: est.fareId,
-          customerName,
-          customerPhone,
-          stops: routeStops,
-          note: `GETIT Order ${orderId} - ${deliveryNote}`,
-        });
+        const est = await callProxy({ action: 'estimate', stops: routeStops });
+        if (est.fareId) {
+          estEtaSec = est.etaSeconds || 300;
+          const booked = await callProxy({
+            action: 'create',
+            fareId: est.fareId,
+            sandboxUuid: est.sandboxUuid,
+            customerName,
+            customerPhone,
+            stops: routeStops,
+            note: `GETIT Order ${orderId} - ${deliveryNote}`,
+          });
+          isSandbox = Boolean(booked.isSandbox);
+          details = await callProxy({
+            action: 'details',
+            rideId: booked.rideId,
+            sandboxUuid: booked.sandboxUuid || est.sandboxUuid,
+          });
+        }
+      } catch (proxyErr) {
+        console.warn('[Bolt Dispatch] Proxy notice, falling back to direct Bolt call:', proxyErr.message);
+      }
 
-        // 4. Fetch details to obtain driver and vehicle info
-        const details = await getBoltRideDetails(booked.rideId);
+      // 3. Direct Bolt OAuth fallback if proxy unreachable and local credentials exist
+      if (!details && config.clientId && config.clientSecret) {
+        const est = await estimateBoltRide({ stops: routeStops });
+        if (est.fareId) {
+          estEtaSec = est.etaSeconds || 300;
+          const booked = await createBoltRide({
+            fareId: est.fareId,
+            customerName,
+            customerPhone,
+            stops: routeStops,
+            note: `GETIT Order ${orderId} - ${deliveryNote}`,
+          });
+          isSandbox = Boolean(booked.isSandbox);
+          details = await getBoltRideDetails(booked.rideId);
+        }
+      }
 
+      if (details && details.ride_id) {
         const v = details.vehicle || {};
         const riderName = v.driver_name || 'Seyf Driver (Bolt)';
         const riderPhone = v.driver_phone || '+234 803 000 1234';
         const carDesc = [v.car_make, v.car_model].filter(Boolean).join(' ') || 'Bajaj Boxer 150 (Red)';
         const plate = v.car_reg_number || 'ABJ-492-KW';
-        const etaMin = Math.round((details.eta_to_client || est.etaSeconds || 300) / 60);
+        const etaMin = Math.round((details.eta_to_client || estEtaSec || 300) / 60);
 
         return {
           success: true,
@@ -457,7 +499,7 @@ export async function requestBoltDelivery({
           trackingCode: `BOLT-${details.ride_id}`,
           status: details.state || 'RIDER_ASSIGNED',
           trackingUrl: details.tracking_url,
-          isSandbox: booked.isSandbox,
+          isSandbox,
           etaMinutes: etaMin,
           rider: {
             id: `bolt-${details.ride_id}`,
