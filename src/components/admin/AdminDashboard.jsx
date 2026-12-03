@@ -618,6 +618,100 @@ export default function AdminDashboard() {
             });
             return Array.from(byId.values());
           });
+
+          // Hydrate Regional Managers from Supabase staff_accounts so reload/device-switch NEVER wipes them
+          const dbManagers = activeFromDb.filter((s) => {
+            const idUp = String(s.staffId || '').toUpperCase();
+            return s.roleTier === 'REGIONAL_MANAGER' || idUp.startsWith('MG-');
+          });
+          if (dbManagers.length > 0 || deletedIdSet.size > 0) {
+            setRegionalManagersList((prev) => {
+              const byId = new Map();
+              (Array.isArray(prev) ? prev : []).forEach((m) => {
+                const k = String(m?.staffId || '').toUpperCase();
+                if (k && !deletedIdSet.has(k)) byId.set(k, m);
+              });
+              dbManagers.forEach((s) => {
+                const k = String(s.staffId || '').toUpperCase();
+                if (!k) return;
+                const existing = byId.get(k) || {};
+                const cleanName = String(s.fullName || existing.fullName || k).replace(/\s*\(Regional Manager\)\s*$/i, '').trim();
+                const territoryName =
+                  existing.territoryName ||
+                  s.territoryName ||
+                  (Array.isArray(s.territoryScope?.states) && s.territoryScope.states[0]) ||
+                  'Abuja Central (FCT Hub)';
+                const assignedDistricts =
+                  existing.assignedDistricts ||
+                  s.assignedDistricts ||
+                  (Array.isArray(s.territoryScope?.districts) ? s.territoryScope.districts.join(', ') : 'Wuse 2, Maitama, Garki');
+                const normalizedStatus = String(s.status || existing.status || 'active').toUpperCase() === 'ACTIVE'
+                  ? 'ACTIVE'
+                  : String(s.status || existing.status || 'ACTIVE').toUpperCase();
+                byId.set(k, {
+                  id: existing.id || `mgr-${k}`,
+                  staffId: s.staffId,
+                  referralCode: s.staffId,
+                  fullName: cleanName,
+                  email: s.email || existing.email || '',
+                  phone: s.phone || existing.phone || '',
+                  password: s.password || existing.password,
+                  territoryId: existing.territoryId || s.territoryId || 'NG-FCT',
+                  territoryName,
+                  assignedDistricts,
+                  title: existing.title || s.position || `Regional Manager — ${territoryName}`,
+                  managerOverridePerStore: existing.managerOverridePerStore || 1500,
+                  ...existing,
+                  status: normalizedStatus,
+                });
+              });
+              return Array.from(byId.values());
+            });
+          }
+
+          // Hydrate Field Agents from Supabase staff_accounts so reload/device-switch NEVER wipes them
+          const dbAgents = activeFromDb.filter((s) => {
+            const idUp = String(s.staffId || '').toUpperCase();
+            return s.roleTier === 'FIELD_AGENT' || idUp.startsWith('AG-');
+          });
+          if (dbAgents.length > 0 || deletedIdSet.size > 0) {
+            setRegionalAgentsList((prev) => {
+              const byId = new Map();
+              (Array.isArray(prev) ? prev : []).forEach((a) => {
+                const k = String(a?.agentStaffId || '').toUpperCase();
+                if (k && !deletedIdSet.has(k)) byId.set(k, a);
+              });
+              dbAgents.forEach((s) => {
+                const k = String(s.staffId || '').toUpperCase();
+                if (!k) return;
+                const existing = byId.get(k) || {};
+                const normalizedStatus = String(s.status || existing.status || 'ACTIVE').toUpperCase();
+                byId.set(k, {
+                  id: existing.id || `agent-${k}`,
+                  agentStaffId: s.staffId,
+                  referralCode: s.staffId,
+                  fullName: String(s.fullName || existing.fullName || k).replace(/\s*\(Field Agent\)\s*$/i, '').trim(),
+                  email: s.email || existing.email || '',
+                  phone: s.phone || existing.phone || '',
+                  nin: existing.nin || s.nin || 'N/A',
+                  password: s.password || existing.password,
+                  managerId: existing.managerId || s.managerStaffId || 'HQ-OPS',
+                  managerName: existing.managerName || s.managerName || 'Regional Manager',
+                  territoryId: existing.territoryId || s.territoryId || 'NG-FCT',
+                  territoryName: existing.territoryName || s.territoryName || 'Abuja',
+                  assignedDistricts: existing.assignedDistricts || s.assignedDistricts || 'Central Districts',
+                  monthlyTargetStores: existing.monthlyTargetStores || s.monthlyTargetStores || 25,
+                  commissionPerStore: existing.commissionPerStore || s.commissionPerStore || 5000,
+                  totalOnboarded: existing.totalOnboarded || 0,
+                  approvalStatus: existing.approvalStatus || s.approvalStatus || 'APPROVED',
+                  mobilePortalEnabled: existing.mobilePortalEnabled ?? true,
+                  ...existing,
+                  status: normalizedStatus,
+                });
+              });
+              return Array.from(byId.values());
+            });
+          }
           if (deletedFromDb.length > 0) {
             setDeletedAccountsArchive((prev) => {
               const existingIds = new Set((Array.isArray(prev) ? prev : []).map((r) => String(r.accountId || '').toUpperCase()));
@@ -2256,6 +2350,32 @@ export default function AdminDashboard() {
       dateRecruited: new Date().toISOString().slice(0, 10),
     };
     setRegionalAgentsList((prev) => [newAgent, ...prev]);
+    // Persist Field Agent to staffAccounts -> Supabase staff_accounts so reload/device-switch never loses them
+    setStaffAccounts((prev) => [
+      ...prev.filter((s) => String(s.staffId || '').toUpperCase() !== String(newAgent.agentStaffId).toUpperCase()),
+      {
+        id: `staff-${newAgent.agentStaffId}`,
+        staffId: newAgent.agentStaffId,
+        fullName: `${newAgent.fullName} (Field Agent)`,
+        email: newAgent.email,
+        phone: newAgent.phone,
+        nin: newAgent.nin,
+        position: `Field Acquisition Agent — ${newAgent.territoryName}`,
+        department: 'Regional & Field Operations',
+        roleTier: 'FIELD_AGENT',
+        password: uniqueAgentPwd,
+        managerStaffId: newAgent.managerId,
+        managerName: newAgent.managerName,
+        territoryId: newAgent.territoryId,
+        territoryName: newAgent.territoryName,
+        assignedDistricts: newAgent.assignedDistricts,
+        monthlyTargetStores: newAgent.monthlyTargetStores,
+        commissionPerStore: newAgent.commissionPerStore,
+        approvalStatus: newAgent.approvalStatus,
+        status: newAgent.status === 'ACTIVE' ? 'active' : String(newAgent.status || 'active').toLowerCase(),
+        permissions: { field_agent_mobile: { view: true, create: true } },
+      },
+    ]);
     syncReferralPartnerToSupabase({
       code: agentCode,
       role: 'AGENT',
@@ -11751,6 +11871,209 @@ export default function AdminDashboard() {
     );
   };
 
+  // Shared Recruit Field Agent Modal (works in both Regional Manager Dashboard and Central HQ)
+  const renderRecruitAgentModal = () => {
+    if (!recruitAgentModalOpen) return null;
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0, 0, 0, 0.75)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10013,
+          padding: '16px',
+        }}
+        onClick={() => setRecruitAgentModalOpen(false)}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            background: '#FFFFFF',
+            borderRadius: '20px',
+            maxWidth: '560px',
+            width: '100%',
+            maxHeight: '90vh',
+            overflowY: 'auto',
+            padding: '28px',
+            boxShadow: '0 25px 80px rgba(0,0,0,0.35)',
+            border: '2px solid #0D9488',
+            position: 'relative',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setRecruitAgentModalOpen(false)}
+            style={{ position: 'absolute', top: '16px', right: '16px', background: 'transparent', border: 'none', cursor: 'pointer', color: BRAND.textMuted }}
+          >
+            <X size={20} />
+          </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', borderBottom: `1.5px solid ${BRAND.cardBorder}`, paddingBottom: '14px', marginBottom: '16px' }}>
+            <div style={{ width: '42px', height: '42px', borderRadius: '12px', background: '#F0FDFA', color: '#0D9488', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px', border: '1.5px solid #99F6E4' }}>
+              🚶
+            </div>
+            <div>
+              <h3 style={{ fontSize: '17px', fontWeight: 900, color: '#0F766E', margin: 0 }}>
+                Onboard New Field Acquisition Agent
+              </h3>
+              <p style={{ fontSize: '12px', color: BRAND.textSubtle, margin: '2px 0 0 0' }}>
+                Register ground agent, email login credentials automatically, and assign reporting regional manager
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveRecruitAgent} style={{ display: 'flex', flexDirection: 'column', gap: '13px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                Agent Full Name *
+              </label>
+              <input
+                type="text"
+                required
+                value={recruitAgentForm.fullName}
+                onChange={(e) => setRecruitAgentForm({ ...recruitAgentForm, fullName: e.target.value })}
+                placeholder="Agent Full Name"
+                style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                Agent Email Address * (Login credentials sent here)
+              </label>
+              <input
+                type="email"
+                required
+                value={recruitAgentForm.email || ''}
+                onChange={(e) => setRecruitAgentForm({ ...recruitAgentForm, email: e.target.value })}
+                placeholder="agent@gmail.com"
+                style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                  Mobile Login Phone *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={recruitAgentForm.phone}
+                  onChange={(e) => setRecruitAgentForm({ ...recruitAgentForm, phone: e.target.value })}
+                  placeholder="Phone Number"
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                  National ID (11-digit NIN)
+                </label>
+                <input
+                  type="text"
+                  maxLength={11}
+                  value={recruitAgentForm.nin}
+                  onChange={(e) => setRecruitAgentForm({ ...recruitAgentForm, nin: e.target.value })}
+                  placeholder="11-digit NIN"
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', boxSizing: 'border-box' }}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                Reporting Regional Manager *
+              </label>
+              <select
+                value={recruitAgentForm.managerId || regionalManagersList[0]?.staffId || 'HQ-OPS'}
+                onChange={(e) => {
+                  const selectedMgr = regionalManagersList.find((m) => m.staffId === e.target.value);
+                  setRecruitAgentForm({
+                    ...recruitAgentForm,
+                    managerId: e.target.value,
+                    territoryId: selectedMgr?.territoryId || 'NG-FCT',
+                  });
+                }}
+                style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', background: '#FFFFFF', boxSizing: 'border-box' }}
+              >
+                {regionalManagersList.length === 0 ? (
+                  <option value="HQ-OPS">Central Operations HQ</option>
+                ) : (
+                  regionalManagersList.map((mgr) => (
+                    <option key={mgr.staffId} value={mgr.staffId}>
+                      {mgr.fullName} — {mgr.territoryName} ({mgr.staffId})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                Assigned Districts *
+              </label>
+              <input
+                type="text"
+                required
+                value={recruitAgentForm.assignedDistricts}
+                onChange={(e) => setRecruitAgentForm({ ...recruitAgentForm, assignedDistricts: e.target.value })}
+                placeholder="Assigned Districts"
+                style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                  Monthly Store Target
+                </label>
+                <input
+                  type="number"
+                  value={recruitAgentForm.monthlyTargetStores}
+                  onChange={(e) => setRecruitAgentForm({ ...recruitAgentForm, monthlyTargetStores: Number(e.target.value) || 25 })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, fontSize: '12.5px', outline: 'none', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: BRAND.textHeading, marginBottom: '4px' }}>
+                  Commission Per Store
+                </label>
+                <input
+                  type="text"
+                  disabled
+                  value="₦5,000.00"
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: `1.5px solid ${BRAND.cardBorder}`, background: '#F1F5F9', color: '#15803D', fontWeight: 800, fontSize: '12.5px', boxSizing: 'border-box' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+              <button
+                type="button"
+                onClick={() => setRecruitAgentModalOpen(false)}
+                style={{ padding: '9px 16px', borderRadius: '8px', background: '#FFFFFF', border: `1px solid ${BRAND.cardBorder}`, fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                style={{ padding: '9px 22px', borderRadius: '8px', background: '#0D9488', border: 'none', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}
+              >
+                + Onboard Field Agent
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  };
+
   // =========================================================================
   // DEDICATED PORTAL: REGIONAL MANAGER DASHBOARD (STRICTLY ISOLATED, NO SIDEBAR)
   // =========================================================================
@@ -11795,14 +12118,17 @@ export default function AdminDashboard() {
               </p>
               <button
                 type="button"
-                onClick={() => setNewManagerModalOpen(true)}
+                onClick={() => {
+                  setActiveRoleMode('CEO');
+                  setActiveDashboardId('state_manager');
+                  setNewManagerModalOpen(true);
+                }}
                 style={{ padding: '12px 22px', borderRadius: '10px', background: '#0F766E', color: '#FFFFFF', border: 'none', fontWeight: 800, fontSize: '13px', cursor: 'pointer', boxShadow: '0 4px 14px rgba(15, 118, 110, 0.35)' }}
               >
                 + Appoint Regional Manager Now
               </button>
             </div>
           </main>
-          {newManagerModalOpen && renderNewManagerModal()}
         </div>
       );
     }
