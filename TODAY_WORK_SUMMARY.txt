@@ -1631,3 +1631,7 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
     - Removed manual shop onboarding from `src/components/admin/FieldAgentPortalView.jsx` so Field Agents strictly onboard merchants via the GETIT Mobile App using their `AG-...` Agent Referral Code.
     - Replaced the tab with a dedicated **`💰 Earnings`** tab displaying **Total Earned (`₦`)**, **Cashed Out (`₦`)**, **Not Yet Cashed Out (`₦`)** (Ready vs Pending Audit), and a filterable per-shop ledger showing each shop's **Name, Plain Location, Commission Tier, Commission Price (`₦`), and Payout Status** (`Cashed Out`, `Ready (Uncashed)`, `Pending Audit`, `Flagged`).
     - Passed live `commissionLedger` from `src/components/admin/AdminDashboard.jsx` into `FieldAgentPortalView`.
+
+109. Luxury Native-Mobile Field Agent Portal Redesign & Anti-Zoom Viewport Lock
+    - Locked mobile viewport zoom in `index.html` (`maximum-scale=1.0, user-scalable=no, viewport-fit=cover`) and added global `touch-action: manipulation` + mobile `16px` input font-size rule in `src/index.css` so phones never zoom in on Sign-In or pinch-zoom the app.
+    - Redesigned `src/components/admin/FieldAgentPortalView.jsx` into a classy, native-app-style mobile interface with a translucent sticky top bar, metallic deep-emerald & champagne-gold Agent Wallet card (Total Earnings, Cashed Out, Uncashed Balance), tactile Agent Onboarding Code copy card, 3 clean metric pills, refined Per-Shop & Earnings cards, and a floating glassmorphic pill bottom navigation dock (`Home`, `Shops`, `Earnings`, `Profile`).

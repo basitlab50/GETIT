@@ -1,5 +1,23 @@
 import React, { useState, useMemo } from 'react';
-import { Home, Store, Wallet, User, Copy, LogOut, Search, CheckCircle2, Clock, AlertCircle, ArrowLeft } from 'lucide-react';
+import {
+  Home,
+  Store,
+  Wallet,
+  User,
+  Copy,
+  Check,
+  LogOut,
+  Search,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  ArrowLeft,
+  ChevronRight,
+  Sparkles,
+  MapPin,
+  Phone,
+  ShieldCheck,
+} from 'lucide-react';
 
 function resolveShopTier(store, defaultRate = 5000) {
   const cat = String(store?.category || store?.storeType || '').toLowerCase();
@@ -8,12 +26,19 @@ function resolveShopTier(store, defaultRate = 5000) {
     return { tierLabel: store.commissionTier, price: explicitPrice };
   }
   if (cat.includes('pharmacy') || cat.includes('dispensary') || cat.includes('supermarket')) {
-    return { tierLabel: 'Tier 1 • Premium Store', price: explicitPrice || defaultRate };
+    return { tierLabel: 'Tier 1 • Premium', price: explicitPrice || defaultRate };
   }
   if (cat.includes('grocery') || cat.includes('fresh') || cat.includes('restaurant')) {
-    return { tierLabel: 'Tier 2 • Standard Store', price: explicitPrice || defaultRate };
+    return { tierLabel: 'Tier 2 • Standard', price: explicitPrice || defaultRate };
   }
-  return { tierLabel: 'Standard Merchant Tier', price: explicitPrice || defaultRate };
+  return { tierLabel: 'Standard Tier', price: explicitPrice || defaultRate };
+}
+
+function getGreeting() {
+  const h = new Date().getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 export default function FieldAgentPortalView({
@@ -30,11 +55,21 @@ export default function FieldAgentPortalView({
   const [activeTab, setActiveTab] = useState('HOME'); // 'HOME' | 'SHOPS' | 'EARNINGS' | 'PROFILE'
   const [shopSearch, setShopSearch] = useState('');
   const [shopFilter, setShopFilter] = useState('ALL');
-  const [earningsFilter, setEarningsFilter] = useState('ALL'); // 'ALL' | 'PAID' | 'UNCASHED' | 'PENDING'
+  const [earningsFilter, setEarningsFilter] = useState('ALL');
   const [copiedCode, setCopiedCode] = useState(false);
 
   const agentId = agent?.agentStaffId || agent?.staffId || 'AG-FIELD';
-  const agentName = String(agent?.fullName || 'Field Agent').replace(/\s*\(Field Agent\)\s*$/i, '').trim();
+  const agentName = String(agent?.fullName || 'Field Agent')
+    .replace(/\s*\(Field Agent\)\s*$/i, '')
+    .trim();
+  const firstName = agentName.split(' ')[0] || 'Agent';
+  const initials = agentName
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0].toUpperCase())
+    .join('');
+
   const commissionRate = Number(agent?.commissionPerStore) || 5000;
   const monthlyTarget = Number(agent?.monthlyTargetStores) || 25;
 
@@ -149,31 +184,34 @@ export default function FieldAgentPortalView({
     } catch {}
   };
 
-  const cardStyle = {
+  const surfaceCard = {
     background: '#FFFFFF',
-    borderRadius: '16px',
-    padding: '16px',
-    border: '1px solid #E2E8F0',
-    boxShadow: '0 2px 10px rgba(15, 23, 42, 0.04)',
+    borderRadius: '22px',
+    padding: '18px',
+    border: '1px solid rgba(15, 23, 42, 0.06)',
+    boxShadow: '0 6px 24px rgba(15, 23, 42, 0.04)',
   };
 
   return (
     <div
       style={{
-        minHeight: '100vh',
-        background: '#F1F5F9',
+        minHeight: '100dvh',
+        background: '#F5F7F6',
+        color: '#0F172A',
         fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
         display: 'flex',
         flexDirection: 'column',
-        paddingBottom: '78px',
+        paddingBottom: 'calc(96px + env(safe-area-inset-bottom, 0px))',
+        overflowX: 'hidden',
+        touchAction: 'manipulation',
       }}
     >
-      {/* Inspector Return Strip (ONLY shown when CEO or Manager is previewing) */}
+      {/* Inspector Strip (ONLY shown when CEO or Manager is previewing) */}
       {isInspectorMode && (
         <div
           style={{
-            background: '#1E293B',
-            color: '#FFFFFF',
+            background: '#0F172A',
+            color: '#F8FAFC',
             padding: '10px 16px',
             display: 'flex',
             justifyContent: 'space-between',
@@ -183,8 +221,8 @@ export default function FieldAgentPortalView({
             fontSize: '12px',
           }}
         >
-          <span style={{ fontWeight: 700 }}>
-            👁️ Previewing Field Agent Portal: <strong>{agentName}</strong> ({agentId})
+          <span style={{ fontWeight: 600 }}>
+            Previewing <strong>{agentName}</strong> ({agentId})
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
             {canReturnToManager && onReturnToManager && (
@@ -192,8 +230,8 @@ export default function FieldAgentPortalView({
                 type="button"
                 onClick={onReturnToManager}
                 style={{
-                  padding: '6px 11px',
-                  borderRadius: '7px',
+                  padding: '6px 12px',
+                  borderRadius: '999px',
                   background: '#0F766E',
                   color: '#FFFFFF',
                   border: 'none',
@@ -206,7 +244,7 @@ export default function FieldAgentPortalView({
                 }}
               >
                 <ArrowLeft size={13} />
-                <span>Back to Manager</span>
+                <span>Manager</span>
               </button>
             )}
             {onExitToHQ && (
@@ -214,278 +252,419 @@ export default function FieldAgentPortalView({
                 type="button"
                 onClick={onExitToHQ}
                 style={{
-                  padding: '6px 11px',
-                  borderRadius: '7px',
+                  padding: '6px 12px',
+                  borderRadius: '999px',
                   background: '#10B981',
-                  color: '#042F2E',
+                  color: '#022C22',
                   border: 'none',
                   fontSize: '11.5px',
                   fontWeight: 900,
                   cursor: 'pointer',
                 }}
               >
-                🏛️ Exit to HQ
+                Exit to HQ
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Top Mobile-First Header */}
+      {/* Sleek Native App Top Header */}
       <header
         style={{
-          background: 'linear-gradient(135deg, #042F2E 0%, #0F766E 100%)',
-          color: '#FFFFFF',
-          padding: '16px 18px',
-          boxShadow: '0 4px 16px rgba(4, 47, 46, 0.2)',
+          position: 'sticky',
+          top: 0,
+          zIndex: 30,
+          background: 'rgba(245, 247, 246, 0.88)',
+          backdropFilter: 'blur(16px)',
+          WebkitBackdropFilter: 'blur(16px)',
+          borderBottom: '1px solid rgba(15, 23, 42, 0.05)',
         }}
       >
         <div
           style={{
-            maxWidth: '760px',
+            maxWidth: '520px',
             margin: '0 auto',
+            padding: '14px 18px',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             gap: '12px',
           }}
         >
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#99F6E4', letterSpacing: '0.6px' }}>
-              GETIT FIELD AGENT PORTAL
-            </div>
-            <h1
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <div
               style={{
-                fontSize: '18px',
+                width: '42px',
+                height: '42px',
+                borderRadius: '14px',
+                background: 'linear-gradient(135deg, #022C22 0%, #0F766E 100%)',
+                color: '#FDE68A',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
                 fontWeight: 900,
-                margin: '2px 0 0',
-                color: '#FFFFFF',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
+                fontSize: '15px',
+                letterSpacing: '0.5px',
+                boxShadow: '0 4px 12px rgba(4, 47, 46, 0.22)',
+                flexShrink: 0,
               }}
             >
-              Hi, {agentName.split(' ')[0]} 👋
-            </h1>
-            <div style={{ fontSize: '11.5px', color: '#CCFBF1', marginTop: '2px' }}>
-              Code: <strong>{agentId}</strong> • {agent?.territoryName || agent?.assignedDistricts || 'Field Territory'}
+              {initials || 'AG'}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '11.5px', fontWeight: 600, color: '#64748B' }}>
+                {getGreeting()}
+              </div>
+              <div
+                style={{
+                  fontSize: '17px',
+                  fontWeight: 900,
+                  color: '#022C22',
+                  letterSpacing: '-0.3px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  fontFamily: "'Outfit', 'Plus Jakarta Sans', sans-serif",
+                }}
+              >
+                {firstName}
+              </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={isInspectorMode && onExitToHQ ? onExitToHQ : onLogout}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '10px',
-              background: 'rgba(255,255,255,0.14)',
-              border: '1px solid rgba(255,255,255,0.25)',
-              color: '#FFFFFF',
-              fontSize: '11.5px',
-              fontWeight: 800,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              flexShrink: 0,
-            }}
-          >
-            <LogOut size={14} />
-            <span>{isInspectorMode ? 'Exit' : 'Log Out'}</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+            <span
+              style={{
+                fontSize: '10.5px',
+                fontWeight: 800,
+                padding: '5px 10px',
+                borderRadius: '999px',
+                background: '#ECFDF5',
+                color: '#047857',
+                border: '1px solid #A7F3D0',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+              }}
+            >
+              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10B981' }} />
+              Active
+            </span>
+            <button
+              type="button"
+              onClick={isInspectorMode && onExitToHQ ? onExitToHQ : onLogout}
+              title="Sign Out"
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: '12px',
+                background: '#FFFFFF',
+                border: '1px solid rgba(15, 23, 42, 0.08)',
+                color: '#475569',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main Responsive Content Container */}
+      {/* Main Centered Mobile-App Column */}
       <main
         style={{
           flex: 1,
           width: '100%',
-          maxWidth: '760px',
+          maxWidth: '520px',
           margin: '0 auto',
-          padding: '16px 14px',
+          padding: '14px 16px 20px',
           boxSizing: 'border-box',
           display: 'flex',
           flexDirection: 'column',
-          gap: '14px',
+          gap: '16px',
         }}
       >
-        {/* TAB 1: HOME */}
+        {/* ================= TAB 1: HOME ================= */}
         {activeTab === 'HOME' && (
           <>
-            {/* Commission Wallet Card */}
+            {/* Luxury Metallic Emerald Wallet Card */}
             <div
               onClick={() => setActiveTab('EARNINGS')}
               style={{
-                background: 'linear-gradient(135deg, #065F46 0%, #059669 100%)',
-                borderRadius: '18px',
-                padding: '20px',
+                background: 'linear-gradient(145deg, #022C22 0%, #064E3B 58%, #0F766E 100%)',
+                borderRadius: '26px',
+                padding: '22px 20px',
                 color: '#FFFFFF',
-                boxShadow: '0 10px 24px rgba(5, 150, 105, 0.25)',
+                position: 'relative',
+                overflow: 'hidden',
+                boxShadow: '0 16px 36px rgba(2, 44, 34, 0.28)',
                 cursor: 'pointer',
               }}
             >
+              {/* Subtle Luxury Gold Accent Orb */}
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '-45px',
+                  right: '-35px',
+                  width: '150px',
+                  height: '150px',
+                  borderRadius: '50%',
+                  background: 'radial-gradient(circle, rgba(251, 191, 36, 0.22) 0%, rgba(251, 191, 36, 0) 70%)',
+                  pointerEvents: 'none',
+                }}
+              />
+
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '11px', fontWeight: 800, color: '#A7F3D0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                  Total Earnings
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Sparkles size={13} color="#FCD34D" />
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#A7F3D0', letterSpacing: '0.8px', textTransform: 'uppercase' }}>
+                    GETIT Agent Wallet
+                  </span>
+                </div>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    color: '#E2E8F0',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '2px',
+                  }}
+                >
+                  Details <ChevronRight size={14} />
                 </span>
-                <span style={{ fontSize: '11px', fontWeight: 800, color: '#D1FAE5' }}>Full Breakdown ➔</span>
-              </div>
-              <div style={{ fontSize: '30px', fontWeight: 900, marginTop: '4px', letterSpacing: '-0.5px' }}>
-                ₦{stats.totalEarned.toLocaleString()}
-              </div>
-              <div style={{ fontSize: '12px', color: '#D1FAE5', marginTop: '2px' }}>
-                {myShops.length} shops onboarded via your code ({agentId})
               </div>
 
+              <div
+                style={{
+                  fontSize: '34px',
+                  fontWeight: 900,
+                  marginTop: '10px',
+                  letterSpacing: '-1px',
+                  fontFamily: "'Outfit', 'Plus Jakarta Sans', sans-serif",
+                }}
+              >
+                ₦{stats.totalEarned.toLocaleString()}
+              </div>
+              <div style={{ fontSize: '12px', color: 'rgba(209, 250, 229, 0.85)', marginTop: '2px' }}>
+                Total commission across {myShops.length} onboarded {myShops.length === 1 ? 'shop' : 'shops'}
+              </div>
+
+              {/* Frosted Glass Payout Split */}
               <div
                 style={{
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr',
                   gap: '10px',
-                  marginTop: '14px',
+                  marginTop: '18px',
                 }}
               >
-                <div style={{ background: 'rgba(255,255,255,0.14)', borderRadius: '12px', padding: '10px 12px' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 800, color: '#A7F3D0' }}>✅ CASHED OUT</div>
-                  <div style={{ fontSize: '16px', fontWeight: 900, marginTop: '2px' }}>
+                <div
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.1)',
+                    border: '1px solid rgba(255, 255, 255, 0.14)',
+                    borderRadius: '16px',
+                    padding: '12px',
+                  }}
+                >
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: '#A7F3D0', letterSpacing: '0.4px' }}>
+                    CASHED OUT
+                  </div>
+                  <div style={{ fontSize: '17px', fontWeight: 900, marginTop: '4px', fontFamily: "'Outfit', sans-serif" }}>
                     ₦{stats.cashedOut.toLocaleString()}
                   </div>
                 </div>
 
-                <div style={{ background: 'rgba(255,255,255,0.14)', borderRadius: '12px', padding: '10px 12px' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 800, color: '#FDE68A' }}>💰 NOT YET CASHED OUT</div>
-                  <div style={{ fontSize: '16px', fontWeight: 900, marginTop: '2px' }}>
+                <div
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.1)',
+                    border: '1px solid rgba(255, 255, 255, 0.14)',
+                    borderRadius: '16px',
+                    padding: '12px',
+                  }}
+                >
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: '#FDE68A', letterSpacing: '0.4px' }}>
+                    UNCASHED BALANCE
+                  </div>
+                  <div style={{ fontSize: '17px', fontWeight: 900, marginTop: '4px', fontFamily: "'Outfit', sans-serif" }}>
                     ₦{stats.uncashedBalance.toLocaleString()}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Agent Referral Code Card (How to Onboard via Mobile App) */}
-            <div style={{ ...cardStyle, background: '#F0FDFA', border: '1.5px solid #99F6E4' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <div>
-                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#0F766E', textTransform: 'uppercase' }}>
-                    My Agent Onboarding Code
+            {/* Agent Code Share Pill Card */}
+            <div style={surfaceCard}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748B', letterSpacing: '0.6px', textTransform: 'uppercase' }}>
+                    Your Onboarding Code
                   </div>
-                  <div style={{ fontSize: '22px', fontWeight: 900, fontFamily: 'monospace', color: '#042F2E', marginTop: '2px' }}>
+                  <div
+                    style={{
+                      fontSize: '21px',
+                      fontWeight: 900,
+                      color: '#022C22',
+                      fontFamily: "'Outfit', monospace",
+                      letterSpacing: '0.5px',
+                      marginTop: '3px',
+                    }}
+                  >
                     {agentId}
                   </div>
                 </div>
+
                 <button
                   type="button"
                   onClick={handleCopyCode}
                   style={{
-                    padding: '10px 15px',
-                    borderRadius: '10px',
-                    background: '#0F766E',
+                    padding: '11px 16px',
+                    borderRadius: '14px',
+                    background: copiedCode ? '#059669' : '#022C22',
                     color: '#FFFFFF',
                     border: 'none',
-                    fontSize: '12px',
+                    fontSize: '12.5px',
                     fontWeight: 800,
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
+                    transition: 'all 0.2s ease',
+                    flexShrink: 0,
                   }}
                 >
-                  <Copy size={14} />
-                  <span>{copiedCode ? 'Copied!' : 'Copy Code'}</span>
+                  {copiedCode ? <Check size={15} /> : <Copy size={15} />}
+                  <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
                 </button>
               </div>
-              <p style={{ fontSize: '12px', color: '#334155', margin: '8px 0 0', lineHeight: 1.5 }}>
-                To onboard a shop, have the merchant register directly on the <strong>GETIT Mobile App</strong> using your Agent Code (<strong>{agentId}</strong>). Every onboarded shop and commission appears here automatically.
-              </p>
+              <div style={{ fontSize: '12px', color: '#64748B', marginTop: '10px', lineHeight: 1.5 }}>
+                Merchants enter this code on the <strong style={{ color: '#0F172A' }}>GETIT Mobile App</strong> when signing up. Every verified shop credits your wallet automatically.
+              </div>
             </div>
 
-            {/* Monthly Target Progress */}
-            <div style={cardStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#0F172A' }}>
-                  🎯 Monthly Onboarding Target
-                </span>
+            {/* 3 Clean Metric Pills */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+              {[
+                { label: 'Total Shops', value: myShops.length, accent: '#022C22', bg: '#FFFFFF' },
+                { label: 'Verified', value: stats.verified, accent: '#059669', bg: '#ECFDF5' },
+                { label: 'In Review', value: stats.pending, accent: '#D97706', bg: '#FFFBEB' },
+              ].map((m) => (
+                <div
+                  key={m.label}
+                  onClick={() => setActiveTab('SHOPS')}
+                  style={{
+                    background: m.bg,
+                    borderRadius: '18px',
+                    padding: '14px 10px',
+                    textAlign: 'center',
+                    border: '1px solid rgba(15, 23, 42, 0.06)',
+                    boxShadow: '0 4px 14px rgba(15, 23, 42, 0.03)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: '22px', fontWeight: 900, color: m.accent, fontFamily: "'Outfit', sans-serif" }}>
+                    {m.value}
+                  </div>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', marginTop: '2px' }}>
+                    {m.label}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Monthly Goal Bar */}
+            <div style={surfaceCard}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>Monthly Target</span>
                 <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#0F766E' }}>
-                  {myShops.length} / {monthlyTarget} Shops ({stats.targetPct}%)
+                  {myShops.length} of {monthlyTarget} ({stats.targetPct}%)
                 </span>
               </div>
-              <div style={{ width: '100%', height: '10px', borderRadius: '999px', background: '#E2E8F0', overflow: 'hidden' }}>
+              <div style={{ width: '100%', height: '8px', borderRadius: '999px', background: '#E2E8F0', overflow: 'hidden' }}>
                 <div
                   style={{
                     width: `${stats.targetPct}%`,
                     height: '100%',
                     borderRadius: '999px',
-                    background: 'linear-gradient(90deg, #0F766E 0%, #10B981 100%)',
-                    transition: 'width 0.3s ease',
+                    background: 'linear-gradient(90deg, #064E3B 0%, #10B981 100%)',
+                    transition: 'width 0.35s ease',
                   }}
                 />
               </div>
             </div>
 
-            {/* Recent Shops Preview */}
-            <div style={cardStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                <h3 style={{ fontSize: '14px', fontWeight: 900, color: '#0F172A', margin: 0 }}>
-                  🏪 Recently Onboarded Shops ({myShops.length})
-                </h3>
+            {/* Recent Shops Activity */}
+            <div style={surfaceCard}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <span style={{ fontSize: '14px', fontWeight: 900, color: '#0F172A' }}>Recent Shops</span>
                 {myShops.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('SHOPS')}
                     style={{ background: 'transparent', border: 'none', color: '#0F766E', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
                   >
-                    See All ➔
+                    View all
                   </button>
                 )}
               </div>
 
               {enrichedShopEarnings.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '22px 12px', color: '#64748B', fontSize: '12.5px', lineHeight: 1.5 }}>
-                  No shops onboarded yet. Share your Agent Code <strong>{agentId}</strong> with merchants when they sign up on the GETIT Mobile App.
+                <div style={{ textAlign: 'center', padding: '24px 10px', color: '#64748B', fontSize: '12.5px', lineHeight: 1.55 }}>
+                  No shops linked yet. Share <strong style={{ color: '#022C22' }}>{agentId}</strong> with merchants on the GETIT app to start earning.
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {enrichedShopEarnings.slice(0, 4).map(({ store: st, tierLabel, price, isVerified, isFlagged }) => (
                     <div
                       key={st.id}
                       style={{
-                        padding: '11px 12px',
-                        borderRadius: '12px',
-                        background: '#F8FAFC',
-                        border: '1px solid #E2E8F0',
                         display: 'flex',
-                        justifyContent: 'space-between',
                         alignItems: 'center',
-                        gap: '10px',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        padding: '12px',
+                        borderRadius: '16px',
+                        background: '#F8FAFC',
                       }}
                     >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0F172A' }}>{st.name}</div>
-                        <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
-                          📍 {st.address || st.district || st.location || 'Registered Location'}
-                        </div>
-                        <div style={{ fontSize: '10.5px', color: '#0F766E', fontWeight: 700, marginTop: '2px' }}>
-                          {tierLabel}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                        <div style={{ fontSize: '13px', fontWeight: 900, color: isFlagged ? '#B91C1C' : '#15803D' }}>
-                          +₦{price.toLocaleString()}
-                        </div>
-                        <span
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '11px', minWidth: 0 }}>
+                        <div
                           style={{
-                            fontSize: '10px',
-                            fontWeight: 800,
-                            padding: '2px 7px',
-                            borderRadius: '999px',
-                            display: 'inline-block',
-                            marginTop: '3px',
-                            background: isVerified ? '#DCFCE7' : isFlagged ? '#FEE2E2' : '#FEF3C7',
-                            color: isVerified ? '#15803D' : isFlagged ? '#B91C1C' : '#92400E',
+                            width: '40px',
+                            height: '40px',
+                            borderRadius: '13px',
+                            background: '#ECFDF5',
+                            color: '#047857',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
                           }}
                         >
-                          {isVerified ? '✅ Verified' : isFlagged ? '❌ Flagged' : '⏳ Pending'}
-                        </span>
+                          <Store size={18} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {st.name}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {st.address || st.district || st.location || 'Registered Area'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div style={{ fontSize: '13.5px', fontWeight: 900, color: isFlagged ? '#DC2626' : '#059669' }}>
+                          +₦{price.toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: isVerified ? '#059669' : isFlagged ? '#DC2626' : '#D97706', marginTop: '2px' }}>
+                          {isVerified ? 'Verified' : isFlagged ? 'Flagged' : tierLabel}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -495,39 +674,41 @@ export default function FieldAgentPortalView({
           </>
         )}
 
-        {/* TAB 2: MY ONBOARDED SHOPS */}
+        {/* ================= TAB 2: MY SHOPS ================= */}
         {activeTab === 'SHOPS' && (
-          <div style={cardStyle}>
-            <div style={{ marginBottom: '12px' }}>
-              <h2 style={{ fontSize: '16px', fontWeight: 900, margin: 0, color: '#0F172A' }}>
-                🏪 My Onboarded Shops ({filteredShops.length})
-              </h2>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                Shops registered on the GETIT Mobile App using your code ({agentId})
+          <>
+            <div style={surfaceCard}>
+              <div style={{ fontSize: '18px', fontWeight: 900, color: '#022C22', fontFamily: "'Outfit', sans-serif" }}>
+                My Onboarded Shops
               </div>
-            </div>
+              <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px', marginBottom: '14px' }}>
+                {myShops.length} {myShops.length === 1 ? 'store' : 'stores'} registered via {agentId}
+              </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
-              <div style={{ position: 'relative' }}>
+              {/* Search Input (16px font prevents iOS zoom) */}
+              <div style={{ position: 'relative', marginBottom: '12px' }}>
                 <input
                   type="text"
                   value={shopSearch}
                   onChange={(e) => setShopSearch(e.target.value)}
-                  placeholder="Search shop name or location..."
+                  placeholder="Search shop name or area..."
                   style={{
                     width: '100%',
-                    padding: '9px 12px 9px 34px',
-                    borderRadius: '10px',
-                    border: '1.5px solid #CBD5E1',
-                    fontSize: '12.5px',
+                    padding: '11px 14px 11px 38px',
+                    borderRadius: '14px',
+                    border: '1px solid #E2E8F0',
+                    background: '#F8FAFC',
+                    fontSize: '16px',
+                    color: '#0F172A',
                     outline: 'none',
                     boxSizing: 'border-box',
                   }}
                 />
-                <Search size={15} style={{ position: 'absolute', left: '11px', top: '11px', color: '#64748B' }} />
+                <Search size={16} style={{ position: 'absolute', left: '13px', top: '14px', color: '#94A3B8' }} />
               </div>
 
-              <div style={{ display: 'flex', gap: '6px' }}>
+              {/* Segmented Filter Control */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', background: '#F1F5F9', padding: '4px', borderRadius: '14px' }}>
                 {[
                   { id: 'ALL', label: `All (${myShops.length})` },
                   { id: 'VERIFIED', label: `Verified (${stats.verified})` },
@@ -538,13 +719,13 @@ export default function FieldAgentPortalView({
                     type="button"
                     onClick={() => setShopFilter(f.id)}
                     style={{
-                      flex: 1,
-                      padding: '7px 8px',
-                      borderRadius: '8px',
-                      border: shopFilter === f.id ? 'none' : '1px solid #CBD5E1',
-                      background: shopFilter === f.id ? '#0F172A' : '#FFFFFF',
-                      color: shopFilter === f.id ? '#FFFFFF' : '#334155',
-                      fontSize: '11.5px',
+                      padding: '8px 6px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      background: shopFilter === f.id ? '#FFFFFF' : 'transparent',
+                      color: shopFilter === f.id ? '#022C22' : '#64748B',
+                      boxShadow: shopFilter === f.id ? '0 2px 6px rgba(15,23,42,0.06)' : 'none',
+                      fontSize: '12px',
                       fontWeight: 800,
                       cursor: 'pointer',
                     }}
@@ -556,28 +737,17 @@ export default function FieldAgentPortalView({
             </div>
 
             {filteredShops.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '32px 14px', background: '#F8FAFC', borderRadius: '12px', border: '1.5px dashed #CBD5E1', color: '#64748B', fontSize: '13px' }}>
-                No shops match this filter yet.
+              <div style={{ ...surfaceCard, textAlign: 'center', padding: '36px 18px', color: '#64748B', fontSize: '13px' }}>
+                No shops found in this view.
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {filteredShops.map(({ store: st, tierLabel, price, isVerified, isFlagged }) => (
-                  <div
-                    key={st.id}
-                    style={{
-                      padding: '14px',
-                      borderRadius: '14px',
-                      background: '#F8FAFC',
-                      border: `1.5px solid ${isVerified ? '#86EFAC' : isFlagged ? '#FCA5A5' : '#E2E8F0'}`,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '6px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
-                      <div>
-                        <div style={{ fontSize: '14.5px', fontWeight: 900, color: '#0F172A' }}>{st.name}</div>
-                        <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#0F766E' }}>
+                  <div key={st.id} style={surfaceCard}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '15px', fontWeight: 900, color: '#0F172A' }}>{st.name}</div>
+                        <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#0F766E', marginTop: '2px' }}>
                           {st.category || 'Verified Store'} • {tierLabel}
                         </div>
                       </div>
@@ -585,10 +755,10 @@ export default function FieldAgentPortalView({
                         style={{
                           fontSize: '10.5px',
                           fontWeight: 800,
-                          padding: '4px 9px',
+                          padding: '5px 10px',
                           borderRadius: '999px',
-                          background: isVerified ? '#DCFCE7' : isFlagged ? '#FEE2E2' : '#FEF3C7',
-                          color: isVerified ? '#15803D' : isFlagged ? '#B91C1C' : '#92400E',
+                          background: isVerified ? '#ECFDF5' : isFlagged ? '#FEF2F2' : '#FFFBEB',
+                          color: isVerified ? '#047857' : isFlagged ? '#DC2626' : '#B45309',
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '4px',
@@ -596,103 +766,106 @@ export default function FieldAgentPortalView({
                         }}
                       >
                         {isVerified ? <CheckCircle2 size={12} /> : isFlagged ? <AlertCircle size={12} /> : <Clock size={12} />}
-                        <span>{isVerified ? 'Verified' : isFlagged ? 'Flagged' : 'Pending Audit'}</span>
+                        <span>{isVerified ? 'Verified' : isFlagged ? 'Flagged' : 'In Review'}</span>
                       </span>
                     </div>
 
-                    <div style={{ fontSize: '12.5px', color: '#334155', fontWeight: 600 }}>
-                      📍 Location: {st.address || st.district || st.location || 'Location not specified'}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '10px', fontSize: '12.5px', color: '#334155', fontWeight: 600 }}>
+                      <MapPin size={14} color="#0F766E" style={{ flexShrink: 0 }} />
+                      <span>{st.address || st.district || st.location || 'Registered Location'}</span>
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '6px', borderTop: '1px solid #E2E8F0', fontSize: '11.5px' }}>
-                      <span style={{ color: '#475569' }}>
-                        📞 {st.phone || '—'} {st.ownerName ? `• ${st.ownerName}` : ''}
-                      </span>
-                      <span style={{ fontWeight: 900, color: isFlagged ? '#B91C1C' : '#15803D' }}>
-                        {isFlagged ? '₦0 (Withheld)' : `+₦${price.toLocaleString()}`}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginTop: '12px',
+                        paddingTop: '10px',
+                        borderTop: '1px solid #F1F5F9',
+                      }}
+                    >
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: '#64748B', fontWeight: 600 }}>
+                        <Phone size={13} />
+                        <span>{st.phone || '—'}</span>
+                      </div>
+                      <span style={{ fontSize: '15px', fontWeight: 900, color: isFlagged ? '#DC2626' : '#059669', fontFamily: "'Outfit', sans-serif" }}>
+                        {isFlagged ? '₦0' : `+₦${price.toLocaleString()}`}
                       </span>
                     </div>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </>
         )}
 
-        {/* TAB 3: FULL EARNINGS, CASHED OUT & PER-SHOP TIER BREAKDOWN */}
+        {/* ================= TAB 3: EARNINGS ================= */}
         {activeTab === 'EARNINGS' && (
           <>
-            {/* 3-Card Earnings Overview */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-              <div style={{ ...cardStyle, borderLeft: '4px solid #0F766E' }}>
-                <div style={{ fontSize: '10px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase' }}>
-                  Total Earned
-                </div>
-                <div style={{ fontSize: '20px', fontWeight: 900, color: '#0F172A', marginTop: '4px' }}>
-                  ₦{stats.totalEarned.toLocaleString()}
-                </div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>
-                  {myShops.length} total shops
-                </div>
+            {/* Dark Emerald Earnings Hero */}
+            <div
+              style={{
+                background: 'linear-gradient(145deg, #022C22 0%, #065F46 100%)',
+                borderRadius: '24px',
+                padding: '20px',
+                color: '#FFFFFF',
+                boxShadow: '0 14px 32px rgba(2, 44, 34, 0.24)',
+              }}
+            >
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#A7F3D0', letterSpacing: '0.7px', textTransform: 'uppercase' }}>
+                Lifetime Earnings
+              </div>
+              <div style={{ fontSize: '32px', fontWeight: 900, marginTop: '6px', fontFamily: "'Outfit', sans-serif" }}>
+                ₦{stats.totalEarned.toLocaleString()}
               </div>
 
-              <div style={{ ...cardStyle, borderLeft: '4px solid #10B981' }}>
-                <div style={{ fontSize: '10px', fontWeight: 800, color: '#15803D', textTransform: 'uppercase' }}>
-                  Cashed Out
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '16px' }}>
+                <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '14px', padding: '12px' }}>
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: '#A7F3D0' }}>CASHED OUT</div>
+                  <div style={{ fontSize: '17px', fontWeight: 900, marginTop: '3px', fontFamily: "'Outfit', sans-serif" }}>
+                    ₦{stats.cashedOut.toLocaleString()}
+                  </div>
                 </div>
-                <div style={{ fontSize: '20px', fontWeight: 900, color: '#15803D', marginTop: '4px' }}>
-                  ₦{stats.cashedOut.toLocaleString()}
-                </div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>
-                  Paid to your account
-                </div>
-              </div>
-
-              <div style={{ ...cardStyle, borderLeft: '4px solid #F59E0B' }}>
-                <div style={{ fontSize: '10px', fontWeight: 800, color: '#B45309', textTransform: 'uppercase' }}>
-                  Not Yet Cashed Out
-                </div>
-                <div style={{ fontSize: '20px', fontWeight: 900, color: '#B45309', marginTop: '4px' }}>
-                  ₦{stats.uncashedBalance.toLocaleString()}
-                </div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>
-                  Ready: ₦{Math.max(0, stats.verifiedEarned - stats.cashedOut).toLocaleString()} • Pending: ₦{stats.pendingEarned.toLocaleString()}
+                <div style={{ background: 'rgba(255,255,255,0.1)', borderRadius: '14px', padding: '12px' }}>
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: '#FDE68A' }}>NOT CASHED OUT</div>
+                  <div style={{ fontSize: '17px', fontWeight: 900, marginTop: '3px', fontFamily: "'Outfit', sans-serif" }}>
+                    ₦{stats.uncashedBalance.toLocaleString()}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Per-Shop Earnings & Tier Ledger */}
-            <div style={cardStyle}>
-              <div style={{ marginBottom: '12px' }}>
-                <h2 style={{ fontSize: '16px', fontWeight: 900, margin: 0, color: '#0F172A' }}>
-                  💰 Earnings Per Shop ({filteredEarnings.length})
-                </h2>
-                <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                  Exact tier, commission price, and payout status for every shop you onboarded
-                </div>
+            {/* Per-Shop Earnings Breakdown */}
+            <div style={surfaceCard}>
+              <div style={{ fontSize: '16px', fontWeight: 900, color: '#022C22', fontFamily: "'Outfit', sans-serif" }}>
+                Earnings Per Shop
+              </div>
+              <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px', marginBottom: '12px' }}>
+                Tier, commission price, and payout status for each store
               </div>
 
-              {/* Filter Pills */}
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '14px' }}>
+              <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '4px', marginBottom: '14px' }}>
                 {[
                   { id: 'ALL', label: 'All' },
                   { id: 'PAID', label: 'Cashed Out' },
-                  { id: 'UNCASHED', label: 'Verified (Uncashed)' },
-                  { id: 'PENDING', label: 'Pending Audit' },
+                  { id: 'UNCASHED', label: 'Uncashed' },
+                  { id: 'PENDING', label: 'In Review' },
                 ].map((f) => (
                   <button
                     key={f.id}
                     type="button"
                     onClick={() => setEarningsFilter(f.id)}
                     style={{
-                      padding: '7px 11px',
-                      borderRadius: '8px',
-                      border: earningsFilter === f.id ? 'none' : '1px solid #CBD5E1',
-                      background: earningsFilter === f.id ? '#0F766E' : '#FFFFFF',
-                      color: earningsFilter === f.id ? '#FFFFFF' : '#334155',
-                      fontSize: '11.5px',
+                      padding: '8px 13px',
+                      borderRadius: '999px',
+                      border: 'none',
+                      background: earningsFilter === f.id ? '#022C22' : '#F1F5F9',
+                      color: earningsFilter === f.id ? '#FFFFFF' : '#475569',
+                      fontSize: '12px',
                       fontWeight: 800,
                       cursor: 'pointer',
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     {f.label}
@@ -701,63 +874,74 @@ export default function FieldAgentPortalView({
               </div>
 
               {filteredEarnings.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '32px 14px', background: '#F8FAFC', borderRadius: '12px', border: '1.5px dashed #CBD5E1', color: '#64748B', fontSize: '12.5px' }}>
-                  No shop earnings in this category yet.
+                <div style={{ textAlign: 'center', padding: '28px 12px', color: '#64748B', fontSize: '12.5px' }}>
+                  No shop earnings in this filter yet.
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {filteredEarnings.map(({ store: st, tierLabel, price, payoutStatus }) => {
-                    const statusStyle =
+                    const pill =
                       payoutStatus === 'PAID'
-                        ? { bg: '#DCFCE7', color: '#15803D', label: '✅ Cashed Out' }
+                        ? { bg: '#ECFDF5', color: '#047857', label: 'Cashed Out' }
                         : payoutStatus === 'UNCASHED'
-                        ? { bg: '#CCFBF1', color: '#0F766E', label: '💚 Ready (Uncashed)' }
+                        ? { bg: '#F0FDFA', color: '#0F766E', label: 'Ready (Uncashed)' }
                         : payoutStatus === 'FLAGGED'
-                        ? { bg: '#FEE2E2', color: '#B91C1C', label: '❌ Flagged (₦0)' }
-                        : { bg: '#FEF3C7', color: '#92400E', label: '⏳ Pending Audit' };
+                        ? { bg: '#FEF2F2', color: '#DC2626', label: 'Flagged' }
+                        : { bg: '#FFFBEB', color: '#B45309', label: 'In Review' };
 
                     return (
                       <div
                         key={st.id}
                         style={{
                           padding: '13px 14px',
-                          borderRadius: '14px',
+                          borderRadius: '16px',
                           background: '#F8FAFC',
-                          border: '1px solid #E2E8F0',
                           display: 'flex',
                           justifyContent: 'space-between',
                           alignItems: 'center',
-                          flexWrap: 'wrap',
                           gap: '10px',
                         }}
                       >
-                        <div style={{ flex: 1, minWidth: '180px' }}>
-                          <div style={{ fontSize: '14px', fontWeight: 900, color: '#0F172A' }}>{st.name}</div>
-                          <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
-                            📍 {st.address || st.district || st.location || 'Registered Location'}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: '14px', fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {st.name}
                           </div>
-                          <div style={{ display: 'inline-block', marginTop: '5px', fontSize: '10.5px', fontWeight: 800, padding: '2px 8px', borderRadius: '6px', background: '#EEF2FF', color: '#4338CA' }}>
+                          <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {st.address || st.district || st.location || 'Registered Location'}
+                          </div>
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              marginTop: '6px',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              padding: '3px 8px',
+                              borderRadius: '999px',
+                              background: '#EEF2FF',
+                              color: '#4338CA',
+                            }}
+                          >
                             {tierLabel}
-                          </div>
+                          </span>
                         </div>
 
-                        <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontSize: '16px', fontWeight: 900, color: payoutStatus === 'FLAGGED' ? '#B91C1C' : '#15803D' }}>
+                        <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                          <div style={{ fontSize: '16px', fontWeight: 900, color: payoutStatus === 'FLAGGED' ? '#DC2626' : '#059669', fontFamily: "'Outfit', sans-serif" }}>
                             ₦{price.toLocaleString()}
                           </div>
                           <span
                             style={{
-                              fontSize: '10.5px',
+                              display: 'inline-block',
+                              marginTop: '4px',
+                              fontSize: '10px',
                               fontWeight: 800,
                               padding: '3px 8px',
                               borderRadius: '999px',
-                              background: statusStyle.bg,
-                              color: statusStyle.color,
-                              display: 'inline-block',
-                              marginTop: '4px',
+                              background: pill.bg,
+                              color: pill.color,
                             }}
                           >
-                            {statusStyle.label}
+                            {pill.label}
                           </span>
                         </div>
                       </div>
@@ -769,56 +953,58 @@ export default function FieldAgentPortalView({
           </>
         )}
 
-        {/* TAB 4: MY PROFILE */}
+        {/* ================= TAB 4: PROFILE ================= */}
         {activeTab === 'PROFILE' && (
-          <div style={cardStyle}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+          <div style={surfaceCard}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', paddingBottom: '18px', borderBottom: '1px solid #F1F5F9' }}>
               <div
                 style={{
-                  width: '50px',
-                  height: '50px',
-                  borderRadius: '14px',
-                  background: '#0F766E',
-                  color: '#FFFFFF',
+                  width: '68px',
+                  height: '68px',
+                  borderRadius: '22px',
+                  background: 'linear-gradient(135deg, #022C22 0%, #0F766E 100%)',
+                  color: '#FDE68A',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontSize: '20px',
+                  fontSize: '24px',
                   fontWeight: 900,
+                  boxShadow: '0 10px 24px rgba(2, 44, 34, 0.22)',
                 }}
               >
-                {agentName.charAt(0).toUpperCase()}
+                {initials || 'AG'}
               </div>
-              <div>
-                <h2 style={{ fontSize: '17px', fontWeight: 900, margin: 0, color: '#0F172A' }}>{agentName}</h2>
-                <div style={{ fontSize: '12px', color: '#0F766E', fontWeight: 800 }}>
-                  GETIT Field Acquisition Agent • {agentId}
-                </div>
+              <div style={{ fontSize: '19px', fontWeight: 900, color: '#022C22', marginTop: '12px', fontFamily: "'Outfit', sans-serif" }}>
+                {agentName}
+              </div>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: 700, color: '#0F766E', marginTop: '3px' }}>
+                <ShieldCheck size={14} />
+                <span>Verified Field Agent • {agentId}</span>
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '16px', fontSize: '13px' }}>
               {[
-                { label: 'Agent Referral Code', value: agentId },
-                { label: 'Email Address', value: agent?.email || '—' },
-                { label: 'Phone Number', value: agent?.phone || '—' },
-                { label: 'Assigned Area / Districts', value: agent?.assignedDistricts || agent?.territoryName || '—' },
-                { label: 'Reporting Regional Manager', value: agent?.managerName || 'Regional HQ' },
-                { label: 'Commission Rate', value: `₦${commissionRate.toLocaleString()} per verified shop` },
+                { label: 'Agent Code', value: agentId },
+                { label: 'Email', value: agent?.email || '—' },
+                { label: 'Phone', value: agent?.phone || '—' },
+                { label: 'Territory', value: agent?.assignedDistricts || agent?.territoryName || '—' },
+                { label: 'Regional Manager', value: agent?.managerName || 'Regional HQ' },
+                { label: 'Commission Rate', value: `₦${commissionRate.toLocaleString()} / shop` },
               ].map((row) => (
                 <div
                   key={row.label}
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    gap: '10px',
-                    padding: '10px 12px',
-                    borderRadius: '10px',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '12px 14px',
+                    borderRadius: '14px',
                     background: '#F8FAFC',
-                    border: '1px solid #E2E8F0',
                   }}
                 >
-                  <span style={{ color: '#64748B', fontWeight: 700 }}>{row.label}</span>
+                  <span style={{ color: '#64748B', fontWeight: 600 }}>{row.label}</span>
                   <span style={{ color: '#0F172A', fontWeight: 800, textAlign: 'right' }}>{row.value}</span>
                 </div>
               ))}
@@ -830,48 +1016,55 @@ export default function FieldAgentPortalView({
                 onClick={onLogout}
                 style={{
                   width: '100%',
-                  marginTop: '16px',
-                  padding: '12px',
-                  borderRadius: '12px',
+                  marginTop: '18px',
+                  padding: '13px',
+                  borderRadius: '14px',
                   background: '#FEF2F2',
-                  border: '1.5px solid #FCA5A5',
-                  color: '#B91C1C',
-                  fontSize: '13px',
-                  fontWeight: 900,
+                  border: '1px solid #FECACA',
+                  color: '#DC2626',
+                  fontSize: '13.5px',
+                  fontWeight: 800,
                   cursor: 'pointer',
                 }}
               >
-                🚪 Sign Out of Field Agent Portal
+                Sign Out
               </button>
             )}
           </div>
         )}
       </main>
 
-      {/* Sticky Bottom App Navigation Bar */}
-      <nav
+      {/* Floating Glassmorphic Native-App Bottom Dock */}
+      <div
         style={{
           position: 'fixed',
-          bottom: 0,
-          left: 0,
-          right: 0,
-          background: '#FFFFFF',
-          borderTop: '1.5px solid #E2E8F0',
-          boxShadow: '0 -4px 18px rgba(15, 23, 42, 0.06)',
+          bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
+          left: '14px',
+          right: '14px',
           zIndex: 50,
+          pointerEvents: 'none',
         }}
       >
-        <div
+        <nav
           style={{
-            maxWidth: '760px',
+            maxWidth: '460px',
             margin: '0 auto',
+            background: 'rgba(255, 255, 255, 0.94)',
+            backdropFilter: 'blur(18px)',
+            WebkitBackdropFilter: 'blur(18px)',
+            borderRadius: '26px',
+            padding: '6px',
+            border: '1px solid rgba(15, 23, 42, 0.08)',
+            boxShadow: '0 14px 36px rgba(2, 44, 34, 0.14)',
             display: 'grid',
             gridTemplateColumns: 'repeat(4, 1fr)',
+            gap: '4px',
+            pointerEvents: 'auto',
           }}
         >
           {[
             { id: 'HOME', label: 'Home', icon: Home },
-            { id: 'SHOPS', label: `My Shops (${myShops.length})`, icon: Store },
+            { id: 'SHOPS', label: 'Shops', icon: Store },
             { id: 'EARNINGS', label: 'Earnings', icon: Wallet },
             { id: 'PROFILE', label: 'Profile', icon: User },
           ].map((tab) => {
@@ -883,27 +1076,29 @@ export default function FieldAgentPortalView({
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 style={{
-                  padding: '10px 4px',
-                  background: 'transparent',
+                  padding: '9px 4px',
+                  borderRadius: '20px',
                   border: 'none',
-                  borderTop: active ? '3px solid #0F766E' : '3px solid transparent',
-                  color: active ? '#0F766E' : '#64748B',
+                  background: active ? '#022C22' : 'transparent',
+                  color: active ? '#FFFFFF' : '#64748B',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
+                  justifyContent: 'center',
                   gap: '3px',
-                  fontSize: '11px',
-                  fontWeight: active ? 900 : 700,
+                  fontSize: '10.5px',
+                  fontWeight: active ? 800 : 600,
                   cursor: 'pointer',
+                  transition: 'all 0.2s ease',
                 }}
               >
-                <Icon size={19} />
+                <Icon size={18} strokeWidth={active ? 2.4 : 2} />
                 <span>{tab.label}</span>
               </button>
             );
           })}
-        </div>
-      </nav>
+        </nav>
+      </div>
     </div>
   );
 }
