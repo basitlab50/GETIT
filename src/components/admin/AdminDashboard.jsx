@@ -7,6 +7,7 @@ import DeletedAccountsArchiveView from './DeletedAccountsArchiveView';
 import RegisteredDirectoryView from './RegisteredDirectoryView';
 import ManagerDetailsModal from './ManagerDetailsModal';
 import FieldAgentPortalView from './FieldAgentPortalView';
+import AdminAiFileAssistant from './AdminAiFileAssistant';
 import {
   extractStateCode,
   generatePartnerCode,
@@ -823,6 +824,7 @@ export default function AdminDashboard() {
     'deleted_accounts_archive',
     'registered_shoppers',
     'registered_merchants',
+    'ai_file_hub',
     'finance_dashboard',
     'business_rules',
     'reports_analytics',
@@ -6040,6 +6042,7 @@ export default function AdminDashboard() {
       title: 'EXECUTIVE COMMAND',
       items: [
         { id: 'ceo_dashboard', title: '📊 Executive Overview', shortTitle: 'Executive Overview' },
+        { id: 'ai_file_hub', title: '✨ AI Assistant & File Hub', shortTitle: 'AI & File Hub' },
       ],
     },
     {
@@ -6123,6 +6126,8 @@ export default function AdminDashboard() {
       ? { id: 'registered_shoppers', title: 'Registered Shoppers & Users Directory', subtitle: 'All signed-up shoppers from the GETIT app with sign-up timestamps, last login, order history, total spend, and commissions', icon: '🛍️' }
       : activeDashboardId === 'registered_merchants'
       ? { id: 'registered_merchants', title: 'Registered Merchants & Stores Directory', subtitle: 'All signed-up merchants and partner stores with sign-up timestamps, last login, order volume, sales, and GETIT commissions', icon: '🏪' }
+      : activeDashboardId === 'ai_file_hub'
+      ? { id: 'ai_file_hub', title: 'GETIT AI Command & File Hub', subtitle: 'Upload images and files via "+", auto-sort documents, inspect file info, and run bulk AI upload commands', icon: '✨' }
       : CENTRAL_DASHBOARD_MODULES.find((m) => m.id === activeDashboardId) || CENTRAL_DASHBOARD_MODULES[0];
 
   const chartPoints = [
@@ -22052,6 +22057,22 @@ export default function AdminDashboard() {
               businessRules={businessRules}
               isLoading={isLoadingRegisteredDirectory}
               onRefresh={refreshRegisteredDirectory}
+              brand={BRAND}
+            />
+          )}
+
+          {activeDashboardId === 'ai_file_hub' && (
+            <AdminAiFileAssistant
+              activeStaff={activeStaff}
+              supabaseClient={supabaseClient}
+              hqStats={{
+                managers: regionalManagersList.length,
+                agents: regionalAgentsList.length,
+                shoppers: registeredAppUsers.filter((u) => String(u.role || 'buyer').toLowerCase() !== 'seller').length,
+                stores: unifiedStores.length,
+              }}
+              recordAudit={recordAudit}
+              notify={notify}
               brand={BRAND}
             />
           )}
