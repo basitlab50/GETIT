@@ -3,12 +3,19 @@ import { Mail, Send, CheckCircle2, AlertTriangle, X } from 'lucide-react';
 import { getGatewayConfig } from '../../services/otpDispatchService';
 
 const DEFAULT_BOOKING_LINK = 'https://calendar.app.google/hkLxya7UMBtQV8Uq9';
-const DEFAULT_SUBJECT = 'Congratulations! Book Your GETIT Virtual 1-on-1 Interview';
+const DEFAULT_SUBJECT = 'Action Required: Book Your GETIT 1-on-1 Virtual Interview Appointment';
 const DEFAULT_BODY = `Dear {{name}},
 
-Congratulations! Following a careful review of your application for the Regional Operations Manager position at GETIT Nigeria, we are pleased to inform you that you have been selected for a virtual 1-on-1 interview.
+Congratulations! You have been selected to proceed to a 1-on-1 virtual interview with the GETIT Nigeria Executive Recruitment Desk.
 
-Please click the "Book & Join 1-on-1 Interview (Google Meet)" button below to choose an available time slot that works best for you. Once booked, Google Calendar will immediately send you your confirmation and Google Meet link.
+To secure your appointment, please click the "Book & Join 1-on-1 Interview (Google Meet)" button below and select an available date and time slot that works best for you.
+
+Important Notes:
+• Time slots are allocated on a first-come, first-served basis, so please book as soon as possible.
+• Immediately after booking, Google Calendar will send your confirmation email with your private Google Meet link.
+• Please join the meeting 2–3 minutes before your scheduled time from a quiet place with a stable internet connection.
+
+We look forward to speaking with you!
 
 Warm regards,
 GETIT Executive Management & Recruitment Desk
