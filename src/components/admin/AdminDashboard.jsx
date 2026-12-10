@@ -2507,6 +2507,19 @@ export default function AdminDashboard() {
   const [hoveredChartIdx, setHoveredChartIdx] = useState(null);
   const [showNewStaffModal, setShowNewStaffModal] = useState(false);
   const [showStandbyBlastModal, setShowStandbyBlastModal] = useState(false);
+  const [interviewBookingScheduleUrl, setInterviewBookingScheduleUrl] = useState(() => {
+    try {
+      return localStorage.getItem('getit_interview_booking_schedule_url_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showBookingEmbedModal, setShowBookingEmbedModal] = useState(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem('getit_interview_booking_schedule_url_v1', interviewBookingScheduleUrl || '');
+    } catch {}
+  }, [interviewBookingScheduleUrl]);
   const [staffSearchQuery, setStaffSearchQuery] = useState('');
   const [staffDeptFilter, setStaffDeptFilter] = useState('ALL');
   const [newStaffForm, setNewStaffForm] = useState({
@@ -6499,7 +6512,10 @@ export default function AdminDashboard() {
       dispatchRes = await sendManagementRecruitmentNotification({
         type: 'SHORTLISTED',
         application: updatedApp,
-        interviewDetails,
+        interviewDetails: {
+          ...interviewDetails,
+          bookingScheduleUrl: interviewBookingScheduleUrl || '',
+        },
       });
     } catch (err) {
       console.warn('Recruitment dispatch notice:', err);
@@ -7302,6 +7318,94 @@ export default function AdminDashboard() {
               </div>
             );
           })()}
+        </div>
+
+        {/* Google Calendar Appointment Schedule / Calendly 1-on-1 Booking Link Bar */}
+        <div
+          style={{
+            marginBottom: '14px',
+            padding: '14px 16px',
+            borderRadius: '14px',
+            background: '#F0FDFA',
+            border: '1.5px solid #99F6E4',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <div style={{ fontSize: '12px', fontWeight: 900, color: '#0F766E' }}>
+              📅 1-on-1 Interview Self-Booking Link (Google Calendar Appointment Schedule / Calendly)
+            </div>
+            <span style={{ fontSize: '10.5px', fontWeight: 800, color: interviewBookingScheduleUrl ? '#15803D' : '#64748B' }}>
+              {interviewBookingScheduleUrl ? '✅ Attached to all Interview & Standby Emails' : 'Paste your link below to attach to emails'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              type="url"
+              value={interviewBookingScheduleUrl}
+              onChange={(e) => setInterviewBookingScheduleUrl(e.target.value)}
+              placeholder="Paste Google Calendar Appointment Schedule (https://calendar.app.google/...) or Calendly link..."
+              style={{
+                flex: 1,
+                minWidth: '240px',
+                padding: '9px 12px',
+                borderRadius: '9px',
+                border: '1.5px solid #5EEAD4',
+                background: '#FFFFFF',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                color: '#0F172A',
+                outline: 'none',
+              }}
+            />
+            {interviewBookingScheduleUrl && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      navigator?.clipboard?.writeText(interviewBookingScheduleUrl);
+                      if (notify) notify('Booking Link Copied', '1-on-1 interview booking link copied to clipboard.', 'success');
+                    } catch {}
+                  }}
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: '9px',
+                    background: '#FFFFFF',
+                    border: '1.5px solid #0F766E',
+                    color: '#0F766E',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  📋 Copy Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBookingEmbedModal(true)}
+                  style={{
+                    padding: '9px 14px',
+                    borderRadius: '9px',
+                    background: '#0F766E',
+                    border: 'none',
+                    color: '#FFFFFF',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  📅 Open Booking Page
+                </button>
+              </>
+            )}
+          </div>
+          <div style={{ fontSize: '11px', color: '#475569' }}>
+            Tip: In Google Calendar, click <strong>Create → Appointment schedule</strong>, select <strong>Google Meet video conferencing</strong>, copy the booking link, and paste it here. Candidates will pick an open slot and automatically receive their Google Meet link!
+          </div>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
@@ -8682,6 +8786,75 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        {/* EMBEDDED GOOGLE CALENDAR / CALENDLY 1-ON-1 BOOKING MODAL */}
+        {showBookingEmbedModal && interviewBookingScheduleUrl && (
+          <div
+            onClick={() => setShowBookingEmbedModal(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.72)',
+              backdropFilter: 'blur(5px)',
+              zIndex: 10075,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: '#FFFFFF',
+                borderRadius: '18px',
+                maxWidth: '920px',
+                width: '100%',
+                height: '86vh',
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                boxShadow: '0 25px 75px rgba(0,0,0,0.35)',
+              }}
+            >
+              <div style={{ padding: '14px 18px', background: '#042F2E', color: '#FFFFFF', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ fontSize: '14px', fontWeight: 900 }}>
+                  📅 GETIT 1-on-1 Interview Booking Page
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <a
+                    href={interviewBookingScheduleUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      background: '#10B981',
+                      color: '#042F2E',
+                      fontSize: '11.5px',
+                      fontWeight: 900,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    Open in New Tab ↗
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setShowBookingEmbedModal(false)}
+                    style={{ background: 'rgba(255,255,255,0.16)', border: 'none', borderRadius: '8px', padding: '6px 10px', color: '#FFFFFF', fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    ✕ Close
+                  </button>
+                </div>
+              </div>
+              <iframe
+                title="GETIT 1-on-1 Interview Booking Scheduler"
+                src={interviewBookingScheduleUrl}
+                style={{ flex: 1, width: '100%', border: 0 }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* ========================================================================= */}
         {/* STANDBY CANDIDATES EMAIL BROADCAST MODAL */}
         {/* ========================================================================= */}
@@ -8689,6 +8862,7 @@ export default function AdminDashboard() {
           isOpen={showStandbyBlastModal}
           onClose={() => setShowStandbyBlastModal(false)}
           standbyApplicants={managementApplications.filter((a) => a.status === 'STANDBY')}
+          defaultBookingUrl={interviewBookingScheduleUrl}
           onBlastComplete={({ total, sent, failed, subject }) => {
             recordAudit({
               module: 'Regional Governance & Recruitment',

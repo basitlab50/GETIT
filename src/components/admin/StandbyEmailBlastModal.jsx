@@ -15,7 +15,7 @@ Warm regards,
 GETIT Executive Management & Recruitment Desk
 https://getitng.com`;
 
-function buildBrandedHtml(personalizedBody, subject) {
+function buildBrandedHtml(personalizedBody, subject, bookingUrl = '') {
   const escaped = String(personalizedBody || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -24,6 +24,25 @@ function buildBrandedHtml(personalizedBody, subject) {
     .split(/\n{2,}/)
     .map((p) => `<p style="margin:0 0 14px 0;line-height:1.65;color:#1E293B;font-size:15px;">${p.replace(/\n/g, '<br/>')}</p>`)
     .join('');
+
+  const cleanBookingUrl = String(bookingUrl || '').trim();
+  const bookingBlock = cleanBookingUrl
+    ? `
+        <div style="margin-top:22px; padding:20px; border-radius:14px; background:#F0FDFA; border:2px solid #059669; text-align:center;">
+          <div style="font-size:12px; font-weight:800; color:#047857; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:10px;">
+            📅 Select Your Available 1-on-1 Interview Time
+          </div>
+          <a href="${cleanBookingUrl}" target="_blank" rel="noreferrer" style="display:inline-block; background:#059669; color:#FFFFFF; font-weight:900; font-size:14.5px; padding:13px 26px; border-radius:10px; text-decoration:none;">
+            👉 Book &amp; Join 1-on-1 Interview (Google Meet)
+          </a>
+          <div style="font-size:11.5px; color:#065F46; margin-top:10px; word-break:break-all;">
+            Or copy this link: <a href="${cleanBookingUrl}" target="_blank" rel="noreferrer" style="color:#047857; font-weight:700;">${cleanBookingUrl}</a>
+          </div>
+        </div>`
+    : `
+        <div style="margin-top:20px; padding:14px 16px; border-radius:10px; background:#F0FDFA; border:1px solid #99F6E4; color:#0F766E; font-size:13px; font-weight:700;">
+          📅 Virtual 1-on-1 Interview • 🔗 Your Google Meet booking link will be shared shortly
+        </div>`;
 
   return `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background:#F1F5F9; padding:28px 16px;">
@@ -34,9 +53,7 @@ function buildBrandedHtml(personalizedBody, subject) {
       </div>
       <div style="padding:26px 28px;">
         ${paragraphs}
-        <div style="margin-top:20px; padding:14px 16px; border-radius:10px; background:#F0FDFA; border:1px solid #99F6E4; color:#0F766E; font-size:13px; font-weight:700;">
-          📅 Interview Dates Window: December 2nd, 3rd, or 4th, 2026 • 🔗 Virtual Meeting Link to be shared shortly
-        </div>
+        ${bookingBlock}
       </div>
       <div style="padding:16px 28px; background:#F8FAFC; border-top:1px solid #E2E8F0; font-size:11.5px; color:#64748B;">
         Sent officially by GETIT Nigeria Careers Desk (careers@getitng.com). Please do not share confidential interview links once received.
@@ -49,6 +66,7 @@ export default function StandbyEmailBlastModal({
   isOpen,
   onClose,
   standbyApplicants = [],
+  defaultBookingUrl = '',
   onBlastComplete,
 }) {
   const validRecipients = useMemo(
@@ -61,6 +79,7 @@ export default function StandbyEmailBlastModal({
 
   const [subject, setSubject] = useState(DEFAULT_SUBJECT);
   const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_BODY);
+  const [bookingUrl, setBookingUrl] = useState(defaultBookingUrl || '');
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [isSending, setIsSending] = useState(false);
   const [isSendingTest, setIsSendingTest] = useState(false);
@@ -71,11 +90,12 @@ export default function StandbyEmailBlastModal({
   useEffect(() => {
     if (isOpen) {
       setSelectedIds(new Set(validRecipients.map((r) => r.id)));
+      setBookingUrl(defaultBookingUrl || '');
       setDeliveryLogs([]);
       setTestResultMsg('');
       setProgress({ total: 0, sent: 0, failed: 0, currentName: '' });
     }
-  }, [isOpen, validRecipients]);
+  }, [isOpen, validRecipients, defaultBookingUrl]);
 
   if (!isOpen) return null;
 
@@ -93,7 +113,7 @@ export default function StandbyEmailBlastModal({
   const dispatchSingleEmail = async ({ to, fullName }) => {
     const cleanName = fullName || 'Candidate';
     const personalizedBody = bodyTemplate.replace(/\{\{\s*name\s*\}\}/gi, cleanName);
-    const html = buildBrandedHtml(personalizedBody, subject);
+    const html = buildBrandedHtml(personalizedBody, subject, bookingUrl);
 
     const gw = getGatewayConfig();
     const res = await fetch('/api/send-email', {
@@ -278,6 +298,34 @@ export default function StandbyEmailBlastModal({
                 boxSizing: 'border-box',
               }}
             />
+          </div>
+
+          {/* 1-on-1 Interview Booking Link (Google Calendar Appointment Schedule / Calendly) */}
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0F766E', marginBottom: '5px' }}>
+              📅 1-on-1 Interview Booking Link (Google Calendar Appointment Schedule or Calendly)
+            </label>
+            <input
+              type="url"
+              value={bookingUrl}
+              onChange={(e) => setBookingUrl(e.target.value)}
+              disabled={isSending}
+              placeholder="https://calendar.app.google/... or https://calendly.com/..."
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1.5px solid #99F6E4',
+                background: '#F0FDFA',
+                fontSize: '12.5px',
+                fontWeight: 700,
+                color: '#042F2E',
+                boxSizing: 'border-box',
+              }}
+            />
+            <div style={{ fontSize: '11px', color: '#64748B', marginTop: '4px' }}>
+              When filled, every email automatically includes a prominent <strong>&ldquo;Book &amp; Join 1-on-1 Interview (Google Meet)&rdquo;</strong> button.
+            </div>
           </div>
 
           {/* Message Body */}

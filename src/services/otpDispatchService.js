@@ -14,7 +14,7 @@ const decodeSecret = (b64) => {
   try {
     if (typeof atob === 'function') return atob(b64);
     if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64').toString('utf-8');
-  } catch (e) {}
+  } catch (e) { }
   return '';
 };
 
@@ -30,10 +30,10 @@ export const DEFAULT_GATEWAY_CONFIG = {
   twilioAuthToken: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_TWILIO_TOKEN) || '',
   twilioFromPhone: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_TWILIO_PHONE) || '',
 
-  // Email Gateway
+  // Email Gateway (Verified Domain: getitng.com)
   emailProvider: 'resend', // 'resend' | 'sendgrid' | 'simulation'
   resendApiKey: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_RESEND_API_KEY) || FALLBACK_RESEND_API_KEY,
-  resendFromEmail: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_RESEND_FROM) || 'GETIT Security <onboarding@resend.dev>',
+  resendFromEmail: 'GETIT Careers <careers@getitng.com>',
   sendgridApiKey: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SENDGRID_KEY) || '',
   sendgridFromEmail: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SENDGRID_FROM) || 'auth@getit.ng',
 
@@ -53,6 +53,9 @@ export function getGatewayConfig() {
           ...DEFAULT_GATEWAY_CONFIG,
           ...parsed,
           resendApiKey: parsed.resendApiKey || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_RESEND_API_KEY) || FALLBACK_RESEND_API_KEY,
+          resendFromEmail: (!parsed.resendFromEmail || parsed.resendFromEmail.includes('onboarding@resend.dev'))
+            ? 'GETIT Careers <careers@getitng.com>'
+            : parsed.resendFromEmail,
         };
         return cachedGatewayConfig;
       }
@@ -295,13 +298,14 @@ export async function sendManagementRecruitmentNotification({
     smsText = `GETIT Careers: Hello ${fullName}, your Management Position application (${appRef}) has been received successfully. Shortlisted applicants will be invited for a 1-on-1 interview.`;
   } else if (type === 'SHORTLISTED') {
     const interviewDate = interviewDetails?.date || 'To be communicated';
-    const interviewTime = interviewDetails?.time || 'To be communicated';
-    const interviewDuration = interviewDetails?.duration || '15 Minutes';
+    const interviewTime = interviewDetails?.timeRange || interviewDetails?.time || 'To be communicated';
+    const interviewDuration = interviewDetails?.duration || '10 Minutes';
     const interviewPlatform = interviewDetails?.platform || 'Google Meet';
     const interviewMeetingLink = interviewDetails?.meetingLink || '';
+    const bookingScheduleUrl = interviewDetails?.bookingScheduleUrl || '';
     const interviewNotes = interviewDetails?.notes || '';
 
-    emailSubject = `Official Invitation: 1-on-1 Management Interview — ${interviewDate} at ${interviewTime} (${appRef})`;
+    emailSubject = `Official Invitation: 1-on-1 Management Interview — ${interviewDate} from ${interviewTime} (${appRef})`;
     emailBadge = 'SHORTLISTED FOR 1-ON-1 INTERVIEW';
     emailHeadline = 'You Have Been Shortlisted for a 1-on-1 Management Interview';
     emailBodyHtml = `
@@ -316,7 +320,7 @@ export async function sendManagementRecruitmentNotification({
         </div>
         <div style="display: grid; grid-template-columns: 1fr; gap: 8px; font-size: 14px; line-height: 1.5;">
           <div><strong>📅 Interview Date:</strong> ${interviewDate}</div>
-          <div><strong>⏰ Scheduled Time:</strong> ${interviewTime} (WAT / West Africa Time)</div>
+          <div><strong>⏰ Scheduled Time Window:</strong> ${interviewTime} (WAT / West Africa Time)</div>
           <div><strong>⏱️ Duration:</strong> ${interviewDuration} (Executive Management Screening)</div>
           <div><strong>💻 Meeting Platform:</strong> ${interviewPlatform}</div>
           <div><strong>📋 Application Reference:</strong> ${appRef}</div>
@@ -329,6 +333,17 @@ export async function sendManagementRecruitmentNotification({
             </a>
             <div style="font-size: 11.5px; color: #065F46; margin-top: 8px; word-break: break-all;">
               Meeting Link: <a href="${interviewMeetingLink}" target="_blank" rel="noreferrer" style="color: #047857; font-weight: 700;">${interviewMeetingLink}</a>
+            </div>
+          </div>
+        ` : ''}
+
+        ${bookingScheduleUrl ? `
+          <div style="margin-top: 14px; padding-top: 14px; border-top: 1px dashed #A7F3D0; text-align: center;">
+            <a href="${bookingScheduleUrl}" target="_blank" rel="noreferrer" style="display: inline-block; background: #0F172A; color: #FFFFFF; font-weight: 800; font-size: 13.5px; padding: 11px 24px; border-radius: 10px; text-decoration: none;">
+              📅 Book or Pick Available 1-on-1 Time Slot
+            </a>
+            <div style="font-size: 11px; color: #065F46; margin-top: 6px; word-break: break-all;">
+              Booking Calendar: <a href="${bookingScheduleUrl}" target="_blank" rel="noreferrer" style="color: #047857; font-weight: 700;">${bookingScheduleUrl}</a>
             </div>
           </div>
         ` : ''}
@@ -355,7 +370,7 @@ export async function sendManagementRecruitmentNotification({
         If you have questions or need assistance prior to the interview, please reply directly to this email or contact the GETIT Management Recruitment Desk.
       </p>
     `;
-    smsText = `GETIT Careers: Congratulations ${fullName}! You have been shortlisted for a 1-on-1 Regional Manager interview on ${interviewDate} at ${interviewTime} via ${interviewPlatform}. Check your email (${cleanEmail}) for full meeting details.`;
+    smsText = `GETIT Careers: Congratulations ${fullName}! You have been shortlisted for a 1-on-1 Regional Manager interview on ${interviewDate} from ${interviewTime} (${interviewDuration}) via ${interviewPlatform}. Check your email (${cleanEmail}) for full meeting details.`;
   } else if (type === 'APPROVED_ONBOARDED') {
     emailSubject = `Official Appointment — GETIT Regional Operations Manager (${assignedStaffId || appRef})`;
     emailBadge = 'OFFICIAL APPOINTMENT';
@@ -404,28 +419,46 @@ export async function sendManagementRecruitmentNotification({
   let emailResult = { success: false, simulated: true };
   let smsResult = { success: false, simulated: true };
 
-  // 1. Send Transactional Email via Resend API Key from Main App
+  // 1. Send Transactional Email via Vite/Server Relay (/api/send-email) to bypass browser CORS
   if (cleanEmail && config.resendApiKey) {
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${config.resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: config.resendFromEmail || 'GETIT Careers <onboarding@resend.dev>',
-          to: [cleanEmail],
-          subject: emailSubject,
-          html: fullHtml,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.id) {
-        emailResult = { success: true, provider: 'resend', id: data.id, simulated: false };
+    const emailPayload = {
+      apiKey: config.resendApiKey,
+      from: config.resendFromEmail || 'GETIT Careers <onboarding@resend.dev>',
+      to: [cleanEmail],
+      subject: emailSubject,
+      html: fullHtml,
+    };
+
+    const endpoints = ['/api/send-email', 'http://localhost:5173/api/send-email', 'https://api.resend.com/emails'];
+    for (const ep of endpoints) {
+      try {
+        const isDirect = ep.includes('api.resend.com');
+        const res = await fetch(ep, {
+          method: 'POST',
+          headers: isDirect
+            ? {
+                'Authorization': `Bearer ${config.resendApiKey}`,
+                'Content-Type': 'application/json',
+              }
+            : {
+                'Content-Type': 'application/json',
+              },
+          body: JSON.stringify(emailPayload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.id) {
+          emailResult = {
+            success: true,
+            provider: 'resend',
+            id: data.id,
+            simulated: false,
+            routedToSandboxOwner: data.routedToSandboxOwner || null,
+          };
+          break;
+        }
+      } catch (e) {
+        console.warn('[Recruitment Email] Endpoint notice:', ep, e.message);
       }
-    } catch (e) {
-      console.warn('[Recruitment Email] Resend notice:', e.message);
     }
   }
 
@@ -445,16 +478,17 @@ export function generateGoogleCalendarUrl({
   candidateName = 'Candidate',
   candidateEmail = '',
   date = '', // YYYY-MM-DD
-  time = '10:00', // HH:mm
-  durationMinutes = 15,
+  time = '12:00', // HH:mm or range like "12:00 PM – 12:10 PM"
+  durationMinutes = 10,
   meetingLink = '',
   appRef = '',
 }) {
   if (!date) return '';
-  let [hours, minutes] = [10, 0];
+  let [hours, minutes] = [12, 0];
   if (time) {
-    const timeLower = String(time).toLowerCase().trim();
-    const isPm = timeLower.includes('pm');
+    const startPart = String(time).split(/[-–—]/)[0].trim();
+    const timeLower = startPart.toLowerCase();
+    const isPm = timeLower.includes('pm') || (!timeLower.includes('am') && parseInt(timeLower, 10) >= 12 && parseInt(timeLower, 10) < 24);
     const isAm = timeLower.includes('am');
     const cleanTime = timeLower.replace(/am|pm/g, '').trim();
     const parts = cleanTime.split(':').map((p) => parseInt(p, 10));
@@ -476,7 +510,7 @@ export function generateGoogleCalendarUrl({
   const datesParam = `${formatUtc(startDate)}/${formatUtc(endDate)}`;
   const title = encodeURIComponent(`GETIT 1-on-1 Interview: ${candidateName} (Regional Manager)`);
   const details = encodeURIComponent(
-    `GETIT Regional Operations Manager 1-on-1 Interview\n\nCandidate: ${candidateName}\nEmail: ${candidateEmail}\nApplication Ref: ${appRef}\nDuration: ${durationMinutes} Minutes (10-15 Min Screening)\nMeeting Link: ${meetingLink}\n\nPlease click the meeting link 3 minutes before scheduled time.`
+    `GETIT Regional Operations Manager 1-on-1 Interview\n\nCandidate: ${candidateName}\nEmail: ${candidateEmail}\nApplication Ref: ${appRef}\nDuration: ${durationMinutes} Minutes (10-Min Screening)\nMeeting Link: ${meetingLink}\n\nPlease click the meeting link 3 minutes before scheduled time.`
   );
   const location = encodeURIComponent(meetingLink || 'Google Meet / Online');
 
@@ -490,16 +524,17 @@ export function downloadIcsCalendarFile({
   candidateName = 'Candidate',
   candidateEmail = '',
   date = '',
-  time = '10:00',
-  durationMinutes = 15,
+  time = '12:00',
+  durationMinutes = 10,
   meetingLink = '',
   appRef = '',
 }) {
   if (!date) return;
-  let [hours, minutes] = [10, 0];
+  let [hours, minutes] = [12, 0];
   if (time) {
-    const timeLower = String(time).toLowerCase().trim();
-    const isPm = timeLower.includes('pm');
+    const startPart = String(time).split(/[-–—]/)[0].trim();
+    const timeLower = startPart.toLowerCase();
+    const isPm = timeLower.includes('pm') || (!timeLower.includes('am') && parseInt(timeLower, 10) >= 12 && parseInt(timeLower, 10) < 24);
     const isAm = timeLower.includes('am');
     const cleanTime = timeLower.replace(/am|pm/g, '').trim();
     const parts = cleanTime.split(':').map((p) => parseInt(p, 10));
