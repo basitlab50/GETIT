@@ -2,14 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Mail, Send, CheckCircle2, AlertTriangle, X } from 'lucide-react';
 import { getGatewayConfig } from '../../services/otpDispatchService';
 
-const DEFAULT_SUBJECT = 'Congratulations! Selected for GETIT Virtual 1-on-1 Interview (Dec 2–4)';
+const DEFAULT_BOOKING_LINK = 'https://calendar.app.google/hkLxya7UMBtQV8Uq9';
+const DEFAULT_SUBJECT = 'Congratulations! Book Your GETIT Virtual 1-on-1 Interview';
 const DEFAULT_BODY = `Dear {{name}},
 
-Congratulations! Following a careful review of your application for the Regional Operations Manager position at GETIT Nigeria, we are pleased to inform you that you have been selected to advance to the next stage of our recruitment process.
+Congratulations! Following a careful review of your application for the Regional Operations Manager position at GETIT Nigeria, we are pleased to inform you that you have been selected for a virtual 1-on-1 interview.
 
-We are preparing a brief virtual 1-on-1 interview with you on either December 2nd, 3rd, or 4th, 2026. Your exact interview date, time slot, and meeting link will be shared with you shortly.
-
-Please keep an eye on your email inbox and WhatsApp so you do not miss your scheduled appointment.
+Please click the "Book & Join 1-on-1 Interview (Google Meet)" button below to choose an available time slot that works best for you. Once booked, Google Calendar will immediately send you your confirmation and Google Meet link.
 
 Warm regards,
 GETIT Executive Management & Recruitment Desk
@@ -66,7 +65,7 @@ export default function StandbyEmailBlastModal({
   isOpen,
   onClose,
   standbyApplicants = [],
-  defaultBookingUrl = '',
+  defaultBookingUrl = DEFAULT_BOOKING_LINK,
   onBlastComplete,
 }) {
   const validRecipients = useMemo(
@@ -79,7 +78,7 @@ export default function StandbyEmailBlastModal({
 
   const [subject, setSubject] = useState(DEFAULT_SUBJECT);
   const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_BODY);
-  const [bookingUrl, setBookingUrl] = useState(defaultBookingUrl || '');
+  const [bookingUrl, setBookingUrl] = useState(defaultBookingUrl || DEFAULT_BOOKING_LINK);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [isSending, setIsSending] = useState(false);
   const [isSendingTest, setIsSendingTest] = useState(false);
@@ -90,7 +89,7 @@ export default function StandbyEmailBlastModal({
   useEffect(() => {
     if (isOpen) {
       setSelectedIds(new Set(validRecipients.map((r) => r.id)));
-      setBookingUrl(defaultBookingUrl || '');
+      setBookingUrl(defaultBookingUrl || DEFAULT_BOOKING_LINK);
       setDeliveryLogs([]);
       setTestResultMsg('');
       setProgress({ total: 0, sent: 0, failed: 0, currentName: '' });

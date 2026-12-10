@@ -2507,11 +2507,12 @@ export default function AdminDashboard() {
   const [hoveredChartIdx, setHoveredChartIdx] = useState(null);
   const [showNewStaffModal, setShowNewStaffModal] = useState(false);
   const [showStandbyBlastModal, setShowStandbyBlastModal] = useState(false);
+  const DEFAULT_INTERVIEW_BOOKING_URL = 'https://calendar.app.google/hkLxya7UMBtQV8Uq9';
   const [interviewBookingScheduleUrl, setInterviewBookingScheduleUrl] = useState(() => {
     try {
-      return localStorage.getItem('getit_interview_booking_schedule_url_v1') || '';
+      return localStorage.getItem('getit_interview_booking_schedule_url_v1') || DEFAULT_INTERVIEW_BOOKING_URL;
     } catch {
-      return '';
+      return DEFAULT_INTERVIEW_BOOKING_URL;
     }
   });
   const [showBookingEmbedModal, setShowBookingEmbedModal] = useState(false);
