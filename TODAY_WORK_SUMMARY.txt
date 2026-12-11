@@ -1640,3 +1640,7 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
     - Added a persistent **1-on-1 Interview Self-Booking Link** bar (`getit_interview_booking_schedule_url_v1`) right inside Staff Enrollment in `src/components/admin/AdminDashboard.jsx` with 1-click Copy Link and an embedded **Open Booking Page** preview modal.
     - Updated `src/components/admin/StandbyEmailBlastModal.jsx` with an editable booking link field that automatically renders a prominent **`👉 Book & Join 1-on-1 Interview (Google Meet)`** button in every Standby candidate broadcast email.
     - Updated `src/services/otpDispatchService.js` (`sendManagementRecruitmentNotification`) to automatically include a **`📅 Book or Pick Available 1-on-1 Time Slot`** button in Shortlisted interview invitation emails whenever the booking link is configured.
+
+111. Custom Staff Enrollment Sections ('+ New Section' & 1-Click Move Applicant)
+    - Added a **`➕ New Section`** button right beside the Standby / Shortlisted / Rejected filter tabs in Staff Enrollment (`src/components/admin/AdminDashboard.jsx`), allowing admins to create unlimited custom applicant buckets (e.g., Interviewed, Top Picks, Final Round) with live counts and safe removal.
+    - Added a **`📁 Move to Section...`** dropdown on every applicant card (including an inline `➕ Create New Section & Move Here...` option) that moves candidates into any custom or standard section and persists cleanly in `localStorage` + Supabase `staff_enrollment.status` with cross-device auto-discovery.
