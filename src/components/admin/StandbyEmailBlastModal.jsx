@@ -125,15 +125,51 @@ export default function StandbyEmailBlastModal({
   const activeGroupLabel =
     RECIPIENT_GROUPS.find((g) => g.id === targetGroup)?.label || 'Selected Candidates';
 
+const BLAST_HISTORY_KEY = 'getit_email_blast_status_v1';
+
+function loadBlastHistory() {
+  try {
+    const raw = localStorage.getItem(BLAST_HISTORY_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
   const [subject, setSubject] = useState(DEFAULT_SUBJECT);
   const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_BODY);
   const [bookingUrl, setBookingUrl] = useState(defaultBookingUrl || DEFAULT_BOOKING_LINK);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [blastHistory, setBlastHistory] = useState(() => loadBlastHistory());
+  const [recipientStatusFilter, setRecipientStatusFilter] = useState('ALL'); // 'ALL' | 'FAILED' | 'UNSENT' | 'SENT'
+  const [skipCountInput, setSkipCountInput] = useState('100');
+  const [copiedFailedMsg, setCopiedFailedMsg] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [isSendingTest, setIsSendingTest] = useState(false);
   const [testResultMsg, setTestResultMsg] = useState('');
   const [progress, setProgress] = useState({ total: 0, sent: 0, failed: 0, currentName: '' });
   const [deliveryLogs, setDeliveryLogs] = useState([]);
+
+  const getHistoryKey = (grp, email) => `${grp}:${String(email || '').trim().toLowerCase()}`;
+
+  const recordRecipientStatus = (grp, email, status, error = '') => {
+    const k = getHistoryKey(grp, email);
+    setBlastHistory((prev) => {
+      const next = {
+        ...prev,
+        [k]: { status, error, at: new Date().toISOString() },
+      };
+      try {
+        localStorage.setItem(BLAST_HISTORY_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const getRecipientDeliveryStatus = (cand) => {
+    const rec = blastHistory[getHistoryKey(targetGroup, cand.email)];
+    return rec?.status || 'UNSENT'; // 'sent' | 'failed' | 'UNSENT'
+  };
 
   const applyTemplateForGroup = (grpId) => {
     if (grpId === 'REJECTED') {
@@ -240,12 +276,14 @@ export default function StandbyEmailBlastModal({
       try {
         await dispatchSingleEmail({ to: candidate.email, fullName: candidate.fullName });
         sentCount += 1;
+        recordRecipientStatus(targetGroup, candidate.email, 'sent');
         setDeliveryLogs((prev) => [
           { id: candidate.id, name: candidate.fullName, email: candidate.email, ok: true },
           ...prev,
         ]);
       } catch (err) {
         failedCount += 1;
+        recordRecipientStatus(targetGroup, candidate.email, 'failed', err?.message || 'Send failed');
         setDeliveryLogs((prev) => [
           {
             id: candidate.id,
@@ -467,75 +505,244 @@ export default function StandbyEmailBlastModal({
             />
           </div>
 
-          {/* Recipient Checklist */}
-          <div style={{ border: '1px solid #E2E8F0', borderRadius: '12px', padding: '12px', background: '#F8FAFC' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 800, color: '#0F172A' }}>
-                Recipients ({selectedRecipients.length} / {validRecipients.length} Standby candidates with valid email)
-              </span>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  type="button"
-                  disabled={isSending}
-                  onClick={() => setSelectedIds(new Set(validRecipients.map((r) => r.id)))}
-                  style={{ fontSize: '11px', fontWeight: 800, color: '#0F766E', background: '#CCFBF1', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
-                >
-                  Select All
-                </button>
-                <button
-                  type="button"
-                  disabled={isSending}
-                  onClick={() => setSelectedIds(new Set())}
-                  style={{ fontSize: '11px', fontWeight: 800, color: '#475569', background: '#E2E8F0', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
-                >
-                  Clear All
-                </button>
-              </div>
-            </div>
+          {/* Recipient Checklist with Sent / Failed / Unsent Separation */}
+          {(() => {
+            const failedList = validRecipients.filter((c) => getRecipientDeliveryStatus(c) === 'failed');
+            const sentList = validRecipients.filter((c) => getRecipientDeliveryStatus(c) === 'sent');
+            const unsentList = validRecipients.filter((c) => getRecipientDeliveryStatus(c) !== 'sent');
 
-            {validRecipients.length === 0 ? (
-              <div style={{ fontSize: '12px', color: '#64748B', padding: '10px 0' }}>
-                No Standby candidates with valid email addresses found yet.
-              </div>
-            ) : (
-              <div style={{ maxHeight: '150px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '6px' }}>
-                {validRecipients.map((cand) => {
-                  const checked = selectedIds.has(cand.id);
-                  return (
-                    <label
-                      key={cand.id}
+            const displayedRecipients = validRecipients.filter((c) => {
+              const st = getRecipientDeliveryStatus(c);
+              if (recipientStatusFilter === 'FAILED') return st === 'failed';
+              if (recipientStatusFilter === 'SENT') return st === 'sent';
+              if (recipientStatusFilter === 'UNSENT') return st !== 'sent';
+              return true;
+            });
+
+            return (
+              <div style={{ border: '1px solid #E2E8F0', borderRadius: '12px', padding: '12px', background: '#F8FAFC' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#0F172A' }}>
+                    Recipients ({selectedRecipients.length} / {validRecipients.length} selected in {activeGroupLabel})
+                  </span>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => setSelectedIds(new Set(validRecipients.map((r) => r.id)))}
+                      style={{ fontSize: '11px', fontWeight: 800, color: '#0F766E', background: '#CCFBF1', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
+                    >
+                      Select All
+                    </button>
+                    {failedList.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => {
+                          setRecipientStatusFilter('FAILED');
+                          setSelectedIds(new Set(failedList.map((r) => r.id)));
+                        }}
+                        style={{ fontSize: '11px', fontWeight: 800, color: '#B91C1C', background: '#FEE2E2', border: '1px solid #FCA5A5', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
+                      >
+                        ⚠️ Select Failed Only ({failedList.length})
+                      </button>
+                    )}
+                    {unsentList.length > 0 && sentList.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => {
+                          setRecipientStatusFilter('UNSENT');
+                          setSelectedIds(new Set(unsentList.map((r) => r.id)));
+                        }}
+                        style={{ fontSize: '11px', fontWeight: 800, color: '#1D4ED8', background: '#DBEAFE', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
+                      >
+                        📭 Select Unsent ({unsentList.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => setSelectedIds(new Set())}
+                      style={{ fontSize: '11px', fontWeight: 800, color: '#475569', background: '#E2E8F0', border: 'none', padding: '4px 9px', borderRadius: '6px', cursor: 'pointer' }}
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                </div>
+
+                {/* Status Separation Tabs: All | Failed | Not Sent Yet | Already Sent */}
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' }}>
+                  {[
+                    { id: 'ALL', label: `All (${validRecipients.length})`, color: '#334155', bg: '#E2E8F0' },
+                    { id: 'FAILED', label: `❌ Failed (${failedList.length})`, color: '#B91C1C', bg: '#FEE2E2' },
+                    { id: 'UNSENT', label: `📭 Not Sent Yet (${unsentList.length})`, color: '#1D4ED8', bg: '#DBEAFE' },
+                    { id: 'SENT', label: `✅ Already Sent (${sentList.length})`, color: '#15803D', bg: '#DCFCE7' },
+                  ].map((tab) => {
+                    const active = recipientStatusFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRecipientStatusFilter(tab.id)}
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          border: active ? `1.5px solid ${tab.color}` : '1px solid #CBD5E1',
+                          background: active ? tab.bg : '#FFFFFF',
+                          color: active ? tab.color : '#475569',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+
+                  {failedList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          navigator?.clipboard?.writeText(failedList.map((c) => c.email).join(', '));
+                          setCopiedFailedMsg('Copied!');
+                          setTimeout(() => setCopiedFailedMsg(''), 2000);
+                        } catch {}
+                      }}
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '7px',
-                        padding: '6px 8px',
-                        borderRadius: '8px',
-                        background: checked ? '#FFFFFF' : '#F1F5F9',
-                        border: checked ? '1px solid #C4B5FD' : '1px solid #E2E8F0',
-                        fontSize: '11.5px',
-                        cursor: isSending ? 'not-allowed' : 'pointer',
+                        marginLeft: 'auto',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        padding: '4px 9px',
+                        borderRadius: '6px',
+                        border: '1px solid #FCA5A5',
+                        background: '#FFF1F2',
+                        color: '#BE123C',
+                        cursor: 'pointer',
                       }}
                     >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={isSending}
-                        onChange={() => toggleRecipient(cand.id)}
-                      />
-                      <div style={{ overflow: 'hidden' }}>
-                        <div style={{ fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {cand.fullName}
-                        </div>
-                        <div style={{ fontSize: '10.5px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {cand.email}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
+                      📋 {copiedFailedMsg || `Copy ${failedList.length} Failed Emails`}
+                    </button>
+                  )}
+                </div>
+
+                {/* Quota Resume Helper: Skip First N Already Sent & Select Remaining */}
+                {validRecipients.length > 50 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                      padding: '8px 10px',
+                      marginBottom: '10px',
+                      borderRadius: '8px',
+                      background: '#FFFBEB',
+                      border: '1px solid #FDE68A',
+                      fontSize: '11.5px',
+                      color: '#78350F',
+                    }}
+                  >
+                    <span style={{ fontWeight: 800 }}>⏭️ Hit Daily Quota? Skip first</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, validRecipients.length - 1)}
+                      value={skipCountInput}
+                      onChange={(e) => setSkipCountInput(e.target.value)}
+                      style={{
+                        width: '62px',
+                        padding: '3px 6px',
+                        borderRadius: '6px',
+                        border: '1px solid #F59E0B',
+                        fontWeight: 800,
+                        fontSize: '12px',
+                        textAlign: 'center',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => {
+                        const n = Math.max(0, Number(skipCountInput) || 100);
+                        const remaining = validRecipients.slice(n);
+                        setSelectedIds(new Set(remaining.map((r) => r.id)));
+                        setRecipientStatusFilter('ALL');
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        background: '#D97706',
+                        color: '#FFFFFF',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Select Remaining ({Math.max(0, validRecipients.length - (Number(skipCountInput) || 0))})
+                    </button>
+                  </div>
+                )}
+
+                {displayedRecipients.length === 0 ? (
+                  <div style={{ fontSize: '12px', color: '#64748B', padding: '10px 0' }}>
+                    No candidates in this filter view.
+                  </div>
+                ) : (
+                  <div style={{ maxHeight: '165px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '6px' }}>
+                    {displayedRecipients.map((cand) => {
+                      const checked = selectedIds.has(cand.id);
+                      const dStatus = getRecipientDeliveryStatus(cand);
+                      return (
+                        <label
+                          key={cand.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '7px',
+                            padding: '6px 8px',
+                            borderRadius: '8px',
+                            background: dStatus === 'failed' ? '#FEF2F2' : dStatus === 'sent' ? '#F0FDF4' : checked ? '#FFFFFF' : '#F1F5F9',
+                            border: dStatus === 'failed' ? '1px solid #FCA5A5' : dStatus === 'sent' ? '1px solid #86EFAC' : checked ? '1px solid #C4B5FD' : '1px solid #E2E8F0',
+                            fontSize: '11.5px',
+                            cursor: isSending ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isSending}
+                            onChange={() => toggleRecipient(cand.id)}
+                          />
+                          <div style={{ overflow: 'hidden', flex: 1 }}>
+                            <div style={{ fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {cand.fullName}
+                            </div>
+                            <div style={{ fontSize: '10.5px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {cand.email}
+                            </div>
+                          </div>
+                          {dStatus === 'sent' && (
+                            <span style={{ fontSize: '9.5px', fontWeight: 900, color: '#15803D', background: '#DCFCE7', padding: '2px 6px', borderRadius: '999px', flexShrink: 0 }}>
+                              ✅ Sent
+                            </span>
+                          )}
+                          {dStatus === 'failed' && (
+                            <span style={{ fontSize: '9.5px', fontWeight: 900, color: '#B91C1C', background: '#FEE2E2', padding: '2px 6px', borderRadius: '999px', flexShrink: 0 }}>
+                              ❌ Failed
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
 
           {/* Test send notice */}
           {testResultMsg && (
