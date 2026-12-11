@@ -1644,3 +1644,20 @@ END OF SUMMARY - READY TO RESUME IN FUTURE SESSIONS
 111. Custom Staff Enrollment Sections ('+ New Section' & 1-Click Move Applicant)
     - Added a **`➕ New Section`** button right beside the Standby / Shortlisted / Rejected filter tabs in Staff Enrollment (`src/components/admin/AdminDashboard.jsx`), allowing admins to create unlimited custom applicant buckets (e.g., Interviewed, Top Picks, Final Round) with live counts and safe removal.
     - Added a **`📁 Move to Section...`** dropdown on every applicant card (including an inline `➕ Create New Section & Move Here...` option) that moves candidates into any custom or standard section and persists cleanly in `localStorage` + Supabase `staff_enrollment.status` with cross-device auto-discovery.
+
+========================================================================
+ENTRY 112 - BUY FROM ANOTHER OPEN SHOP (MULTI-STORE VS MOVE FULL ORDER)
+========================================================================
+- File Updated: mobile/App.js
+- Fixed Replacement Proposal Modal's "Buy From Another Shop" button (previously broken by checking altRes.alternativeShops on an array return value and missing quantity field).
+- Upgraded getAlternativeShopsForOutOfStock:
+  * Strictly filters to currently OPEN shops (isStoreCurrentlyOpen).
+  * Computes GPS distance from origin store and sorts nearest open shop first.
+  * Computes Bolt distance-based extended multi-stop delivery fee + silent GETIT markup percentage behind the scenes (boltExtraBaseFee + getitExtraDeliveryMargin stored internally; ONLY the single combined extended delivery fee is shown to the buyer, with zero mention of any percentage or markup).
+  * Checks if each nearby open shop has ALL remaining items in the buyer's order in stock (canMoveFullOrder).
+- Upgraded handleSwitchStoreForOutOfStock & Customer Out-of-Stock Resolution Modal:
+  * When a nearby open shop has the full order, presents BOTH options clearly:
+    1) Move Entire Order to that shop (single delivery, ₦0 extra delivery fee)
+    2) Buy Only That Missing Product there (multi-store delivery with combined extended delivery fee)
+  * When a nearby open shop only has the missing item, presents the Multi-Store Delivery option cleanly.
+  * Verified mobile/App.js JSX parses cleanly with @babel/parser (PARSE_OK).

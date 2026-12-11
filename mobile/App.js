@@ -11470,9 +11470,18 @@ Support: help@getit.ng | Abuja, Nigeria`;
     ).toLowerCase();
 
     const targetItemName = (proposal.originalItemName || '').toLowerCase().trim();
-    const qty = Number(proposal.quantity) || 1;
+    const qty = Number(proposal.quantity || proposal.qty) || 1;
     const origUnitPrice = Number(proposal.originalPrice) || 0;
     const origItemTotal = origUnitPrice * qty;
+
+    // Origin store GPS (used to find nearest open shop & calculate Bolt extra multi-stop leg distance)
+    const originLat = Number(originStoreObj?.latitude ?? order.storeLatitude ?? order.deliveryLat ?? 9.0765);
+    const originLng = Number(originStoreObj?.longitude ?? order.storeLongitude ?? order.deliveryLng ?? 7.3986);
+    const buyerLat = Number(order.deliveryLat ?? originLat);
+    const buyerLng = Number(order.deliveryLng ?? originLng);
+
+    // Silent GETIT delivery markup percentage (applied behind the scenes — NEVER displayed to the customer)
+    const silentMarkupPct = Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 20.0);
 
     // Generic words that do NOT define the product identity (modifiers, sizes, packaging, dosage forms)
     const GENERIC_STOP_WORDS = new Set([
@@ -11557,6 +11566,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
       if (currentStoreId && excludedIds.has(currentStoreId)) return;
       if (currentStoreName && excludedNames.has(currentStoreName)) return;
 
+      // 1.5 Strictly filter to currently OPEN shops only
+      if (!isStoreCurrentlyOpen(store)) return;
+
       // 2. Strict store category isolation:
       const candidateStoreType = (store.storeType || (store.category === 'Pharmacy' ? 'pharmacy' : 'supermarket')).toLowerCase();
       if (originStoreType === 'pharmacy' && candidateStoreType !== 'pharmacy') return;
@@ -11599,20 +11611,36 @@ Support: help@getit.ng | Abuja, Nigeria`;
         }
       }
 
-      const isFullTransfer = otherOrderItems.length === 0 || allOtherItemsFound;
+      const hasOtherItems = otherOrderItems.length > 0;
+      const canMoveFullOrder = !hasOtherItems || allOtherItemsFound;
+      const isFullTransfer = canMoveFullOrder;
 
-      // Delivery fee adjustment:
-      // If Full Transfer: order moves to single store -> extra delivery fee is 0
-      // If Multi-Store: adds 1 extra pickup stop -> +₦700 multiStopFeePerShop
-      const extraDeliveryFee = isFullTransfer ? 0 : 700;
+      // Calculate GPS distances (km)
+      const candLat = Number(store.latitude ?? originLat);
+      const candLng = Number(store.longitude ?? originLng);
+      const rawDistFromOrigin = calculateDistanceKm(originLat, originLng, candLat, candLng);
+      const distanceFromOriginKm = Number.isFinite(rawDistFromOrigin) ? Math.max(0.2, rawDistFromOrigin) : 1.5;
+      const rawDistToBuyer = calculateDistanceKm(buyerLat, buyerLng, candLat, candLng);
+      const distanceToBuyerKm = Number.isFinite(rawDistToBuyer) ? Math.max(0.2, rawDistToBuyer) : distanceFromOriginKm;
 
-      let netDiff = 0;
-      if (isFullTransfer) {
-        const otherItemsDiff = otherItemsNewTotal - otherItemsOrigTotal;
-        netDiff = itemPriceDiff + otherItemsDiff + extraDeliveryFee;
-      } else {
-        netDiff = itemPriceDiff + extraDeliveryFee;
-      }
+      // Bolt Extended Multi-Store Delivery Cost + Silent GETIT Markup (added behind the scenes, never shown as a %)
+      // Bolt base extra leg fare scales with distance between Shop 1 and Shop 2 (min ₦500, +₦180/km)
+      const boltExtraBaseFee = Math.max(500, Math.round((500 + distanceFromOriginKm * 180) / 50) * 50);
+      const customerExtendedDeliveryFee = Math.round((boltExtraBaseFee * (1 + silentMarkupPct / 100)) / 50) * 50;
+      const getitExtraDeliveryMargin = Math.max(0, customerExtendedDeliveryFee - boltExtraBaseFee);
+
+      // Mode A: Move Entire Order (Single Store Delivery -> ₦0 extra multi-store delivery fee)
+      const otherItemsDiff = otherItemsNewTotal - otherItemsOrigTotal;
+      const fullOrderExtraDeliveryFee = 0;
+      const fullOrderNetDiff = itemPriceDiff + otherItemsDiff;
+
+      // Mode B: Buy Only Missing Item Here (Multi-Store Delivery -> Bolt extended delivery fee + hidden GETIT margin)
+      const multiStoreExtraDeliveryFee = customerExtendedDeliveryFee;
+      const multiStoreNetDiff = itemPriceDiff + multiStoreExtraDeliveryFee;
+
+      // Default fields kept for backwards compatibility
+      const extraDeliveryFee = isFullTransfer ? fullOrderExtraDeliveryFee : multiStoreExtraDeliveryFee;
+      const netDiff = isFullTransfer ? fullOrderNetDiff : multiStoreNetDiff;
 
       alternatives.push({
         store,
@@ -11621,11 +11649,24 @@ Support: help@getit.ng | Abuja, Nigeria`;
         storeRating: store.rating || '4.9',
         storeAddress: store.address || 'Abuja, Nigeria',
         storeImage: store.image || store.imageUrl || null,
+        isOpenNow: true,
+        distanceFromOriginKm: Number(distanceFromOriginKm.toFixed(1)),
+        distanceToBuyerKm: Number(distanceToBuyerKm.toFixed(1)),
+        hasOtherItems,
+        canMoveFullOrder,
         isFullTransfer,
         matchedProduct: matchedProd,
         newUnitPrice,
         origUnitPrice,
         itemPriceDiff,
+        // Internal accounting split (Bolt base vs GETIT hidden margin)
+        boltExtraBaseFee,
+        getitExtraDeliveryMargin,
+        // Customer-facing single combined extended delivery fee (no % exposed)
+        multiStoreExtraDeliveryFee,
+        multiStoreNetDiff,
+        fullOrderExtraDeliveryFee,
+        fullOrderNetDiff,
         extraDeliveryFee,
         netDiff,
         isMoreExpensive: netDiff > 0,
@@ -11634,14 +11675,16 @@ Support: help@getit.ng | Abuja, Nigeria`;
       });
     });
 
-    // Prioritize Full Transfer first, then lowest net difference
+    // Sort by NEAREST open shop first, then full-order availability, then lowest net difference
     alternatives.sort((a, b) => {
-      if (a.isFullTransfer && !b.isFullTransfer) return -1;
-      if (!a.isFullTransfer && b.isFullTransfer) return 1;
+      const distDiff = (a.distanceFromOriginKm ?? 999) - (b.distanceFromOriginKm ?? 999);
+      if (Math.abs(distDiff) > 0.15) return distDiff;
+      if (a.canMoveFullOrder && !b.canMoveFullOrder) return -1;
+      if (!a.canMoveFullOrder && b.canMoveFullOrder) return 1;
       return a.netDiff - b.netDiff;
     });
 
-    return alternatives.slice(0, 3);
+    return alternatives.slice(0, 5);
   };
 
   const handleAcceptOutOfStockRefund = (order) => {
@@ -11759,7 +11802,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
     );
   };
 
-  const handleSwitchStoreForOutOfStock = (order, selectedAlternative) => {
+  const handleSwitchStoreForOutOfStock = (order, selectedAlternative, chosenMode = null) => {
     if (!order || !order.outOfStockProposal || !selectedAlternative) return;
     const proposal = order.outOfStockProposal;
     const proposalId = proposal.id || ('oos_' + order.id);
@@ -11770,10 +11813,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
     lastOrderMutationTimestampRef.current[order.id] = Date.now();
     setCustomerDismissedOutOfStockId(proposalId);
 
-    const netDiff = selectedAlternative.netDiff || 0;
     const targetStore = selectedAlternative.store;
     const matchedProduct = selectedAlternative.matchedProduct;
-    const qty = Number(proposal.quantity) || 1;
+    const qty = Number(proposal.quantity || proposal.qty) || 1;
     const targetItemName = (proposal.originalItemName || '').toLowerCase().trim();
 
     const isTargetOutOfStockItem = (it) =>
@@ -11785,8 +11827,22 @@ Support: help@getit.ng | Abuja, Nigeria`;
       (it) => !isTargetOutOfStockItem(it) && !it.refunded && it.status !== 'refunded'
     );
 
-    // If the origin store has no other active items left, always treat as Full Store Transfer!
-    const isFullTransfer = Boolean(selectedAlternative.isFullTransfer || remainingActiveOriginItems.length === 0);
+    // Respect explicit customer choice ('full_transfer' vs 'multistore'); if no remaining items at Shop 1, always full transfer
+    const isFullTransfer =
+      remainingActiveOriginItems.length === 0
+        ? true
+        : chosenMode === 'multistore'
+          ? false
+          : chosenMode === 'full_transfer'
+            ? Boolean(selectedAlternative.canMoveFullOrder ?? selectedAlternative.isFullTransfer)
+            : Boolean(selectedAlternative.isFullTransfer);
+
+    const appliedExtraDeliveryFee = isFullTransfer
+      ? 0
+      : Number(selectedAlternative.multiStoreExtraDeliveryFee ?? selectedAlternative.extraDeliveryFee ?? 700);
+    const netDiff = isFullTransfer
+      ? Number(selectedAlternative.fullOrderNetDiff ?? selectedAlternative.netDiff ?? 0)
+      : Number(selectedAlternative.multiStoreNetDiff ?? selectedAlternative.netDiff ?? 0);
 
     // 1. Handle financial balance adjustment
     if (netDiff > 0) {
@@ -12050,7 +12106,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         pickupStatus: 'queued',
         status: 'New Order',
         isAnchorStore: false,
-        distanceFromPrevKm: '1.5',
+        distanceFromPrevKm: String(selectedAlternative.distanceFromOriginKm ?? '1.5'),
       };
 
       updatedStops.push(secondStop);
@@ -12070,14 +12126,21 @@ Support: help@getit.ng | Abuja, Nigeria`;
         (sum, it) => (it.refunded ? sum : sum + Number(it.price) * (Number(it.qty) || 1)),
         0
       );
-      const newDeliveryFee = (Number(order.deliveryFee) || 1200) + (selectedAlternative.extraDeliveryFee || 700);
+      const newDeliveryFee = (Number(order.deliveryFee) || 1200) + appliedExtraDeliveryFee;
       const newTotal = newSubtotal + newDeliveryFee;
+
+      // Internal accounting split: Bolt's base extra leg fee vs GETIT's hidden delivery margin (never shown to customer)
+      const boltExtraBaseFee = Number(selectedAlternative.boltExtraBaseFee || appliedExtraDeliveryFee);
+      const getitExtraDeliveryMargin = Number(selectedAlternative.getitExtraDeliveryMargin || 0);
 
       const resolvedProposal = {
         ...proposal,
         status: 'switched_multistore',
         switchedStoreId: targetStore.id,
         switchedStoreName: targetStore.name,
+        extendedDeliveryFee: appliedExtraDeliveryFee,
+        boltExtraBaseFee,
+        getitExtraDeliveryMargin,
         netDiff,
         resolvedAt: Date.now(),
       };
@@ -12092,6 +12155,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
         itemsCount: updatedItems.reduce((sum, i) => sum + (Number(i.qty) || 1), 0),
         subtotal: newSubtotal,
         deliveryFee: newDeliveryFee,
+        boltExtraBaseFee: (Number(order.boltExtraBaseFee) || 0) + boltExtraBaseFee,
+        getitExtraDeliveryMargin: (Number(order.getitExtraDeliveryMargin) || 0) + getitExtraDeliveryMargin,
         total: newTotal,
         stops: updatedStops,
         currentStopIndex: 0,
@@ -29299,19 +29364,22 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     </Text>
                   </TouchableOpacity>
 
-                  {/* Action 1.5: Switch to Another Shop with Original Item in Stock */}
+                  {/* Action 1.5: Buy From Another Open Shop with Original Item in Stock */}
                   {(() => {
                     const p = proposal;
                     if (!p) return null;
-                    const altRes = getAlternativeShopsForOutOfStock(pendingReplacementOrder, {
+                    const itemQty = Number(p.qty || p.quantity) || 1;
+                    const altShops = getAlternativeShopsForOutOfStock(pendingReplacementOrder, {
                       originalItemId: p.originalItemId,
                       originalItemName: p.originalItemName,
                       originalPrice: p.originalPrice,
-                      qty: p.qty,
+                      quantity: itemQty,
+                      qty: itemQty,
                       storeId: p.storeId,
                       storeName: p.storeName,
                     });
-                    if (!altRes || !altRes.alternativeShops || altRes.alternativeShops.length === 0) return null;
+                    const hasOpenAlts = Array.isArray(altShops) && altShops.length > 0;
+                    const nearestShop = hasOpenAlts ? altShops[0] : null;
                     return (
                       <TouchableOpacity
                         style={{
@@ -29331,18 +29399,20 @@ Support: help@getit.ng | Abuja, Nigeria`;
                           lastOrderMutationTimestampRef.current[targetOrderId] = Date.now();
                           setCustomerDismissedReplacementId(`${pendingReplacementOrder.id}_${p.proposedAt}`);
                           const newOosProposal = {
+                            id: `oos_rep_${targetOrderId}_${Date.now()}`,
                             status: 'pending',
                             originalItemId: p.originalItemId,
                             originalItemName: p.originalItemName,
                             originalPrice: p.originalPrice,
                             originalImage: p.originalImage || null,
-                            qty: p.qty,
+                            quantity: itemQty,
+                            qty: itemQty,
                             refundAmount: origTotal,
                             storeId: p.storeId,
                             storeName: p.storeName,
                             proposedAt: new Date().toISOString(),
                           };
-                          setOrders((prev) =>
+                          updateAndPersistOrders((prev) =>
                             prev.map((o) =>
                               String(o.id) === targetOrderId
                                 ? {
@@ -29359,8 +29429,15 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         activeOpacity={0.85}
                       >
                         <Text style={{ fontSize: 13, fontWeight: '800', color: '#1D4ED8', textAlign: 'center' }}>
-                          🏪 Switch to Another Shop with "{p.originalItemName}" ({altRes.alternativeShops.length} available)
+                          {hasOpenAlts
+                            ? `🏪 Buy From Another Shop (${altShops.length} Open Nearby)`
+                            : '🏪 Buy From Another Shop'}
                         </Text>
+                        {nearestShop && (
+                          <Text style={{ fontSize: 11, fontWeight: '600', color: '#3B82F6', textAlign: 'center', marginTop: 3 }}>
+                            Nearest: {nearestShop.storeName} ({nearestShop.distanceFromOriginKm} km){nearestShop.canMoveFullOrder && nearestShop.hasOtherItems ? ' • Has your full order!' : ''}
+                          </Text>
+                        )}
                       </TouchableOpacity>
                     );
                   })()}
@@ -29494,10 +29571,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     </Text>
                   </View>
 
-                  {/* Option 1 Section Header: Alternative Stores */}
+                  {/* Option 1 Section Header: Nearest Open Alternative Stores */}
                   <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                      🏪 OPTION 1: Switch to In-Stock Shop ({alternatives.length} Available)
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', textTransform: 'uppercase', letterSpacing: 0.5, flexShrink: 1 }}>
+                      🏪 NEAREST OPEN SHOPS WITH THIS ITEM ({alternatives.length})
                     </Text>
                   </View>
 
@@ -29505,10 +29582,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     <View style={{ marginBottom: 16 }}>
                       {alternatives.map((alt, idx) => {
                         const isSelected = selectedAlternativeIndex === idx;
-                        const netDiff = alt.netDiff || 0;
-                        const isTopUp = netDiff > 0;
-                        const isRefund = netDiff < 0;
-                        const isEven = netDiff === 0;
+                        const proposalQty = Number(proposal.quantity || proposal.qty) || 1;
 
                         return (
                           <TouchableOpacity
@@ -29520,7 +29594,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               borderWidth: 2,
                               borderColor: isSelected ? COLORS.emeraldDeep : '#E2E8F0',
                               borderRadius: 16,
-                              padding: 16,
+                              padding: 14,
                               marginBottom: 12,
                               shadowColor: '#000',
                               shadowOffset: { width: 0, height: 2 },
@@ -29529,9 +29603,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               elevation: isSelected ? 3 : 1,
                             }}
                           >
-                            {/* Card Top Row: Store Name & Fulfillment Tag */}
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 8 }}>
+                            {/* Card Top Row: Store Name & Status Badges */}
+                            <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, minWidth: 0 }}>
                                 <View
                                   style={{
                                     width: 22,
@@ -29547,130 +29621,166 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 >
                                   {isSelected && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#FFFFFF' }} />}
                                 </View>
-                                <View style={{ flex: 1 }}>
-                                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A' }} numberOfLines={1}>
-                                    {alt.storeName}
+                                <View style={{ flex: 1, minWidth: 0 }}>
+                                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }} numberOfLines={1}>
+                                    {idx === 0 ? '📍 ' : ''}{alt.storeName}
                                   </Text>
-                                  <Text style={{ fontSize: 11, color: '#64748B' }}>
-                                    ⭐ {alt.storeRating} • {alt.storeAddress}
+                                  <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }} numberOfLines={1}>
+                                    🟢 Open Now • {alt.distanceFromOriginKm} km away • ⭐ {alt.storeRating}
                                   </Text>
                                 </View>
                               </View>
 
-                              {/* Fulfillment Badge */}
+                              {/* Availability Badge */}
                               <View
                                 style={{
-                                  backgroundColor: alt.isFullTransfer ? '#DCFCE7' : '#FEF3C7',
+                                  backgroundColor: alt.canMoveFullOrder ? '#DCFCE7' : '#FEF3C7',
                                   paddingHorizontal: 8,
                                   paddingVertical: 4,
                                   borderRadius: 8,
+                                  flexShrink: 0,
                                 }}
                               >
                                 <Text
                                   style={{
                                     fontSize: 10,
                                     fontWeight: '800',
-                                    color: alt.isFullTransfer ? '#166534' : '#92400E',
+                                    color: alt.canMoveFullOrder ? '#166534' : '#92400E',
                                   }}
                                 >
-                                  {alt.isFullTransfer ? '✨ Full Order (1 Stop)' : '🛵 Multi-Store Stop'}
+                                  {alt.canMoveFullOrder && alt.hasOtherItems
+                                    ? '✨ Has Full Order'
+                                    : alt.canMoveFullOrder
+                                      ? '✨ In Stock'
+                                      : '🛵 Item In Stock'}
                                 </Text>
                               </View>
                             </View>
 
-                            {/* Item Matching Info */}
+                            {/* Item & Delivery Preview */}
                             <View
                               style={{
                                 backgroundColor: isSelected ? '#DCFCE7' : '#F8FAFC',
                                 borderRadius: 10,
                                 padding: 10,
-                                marginVertical: 6,
+                                marginVertical: 4,
                               }}
                             >
-                              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1E293B' }}>
+                              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1E293B', flex: 1 }} numberOfLines={2}>
                                   📦 {alt.matchedProduct.name}
                                 </Text>
-                                <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.emeraldDeep }}>
-                                  {formatNaira(alt.newUnitPrice)} x{proposal.quantity}
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.emeraldDeep, flexShrink: 0 }}>
+                                  {formatNaira(alt.newUnitPrice)} x{proposalQty}
                                 </Text>
                               </View>
 
-                              {/* Delivery fee breakdown */}
-                              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-                                <Text style={{ fontSize: 11, color: '#64748B' }}>
-                                  {alt.isFullTransfer ? 'Delivery Fee (No extra stop):' : 'Additional Stop Delivery Fee:'}
-                                </Text>
-                                <Text style={{ fontSize: 11, fontWeight: '700', color: alt.extraDeliveryFee > 0 ? '#B45309' : '#059669' }}>
-                                  {alt.extraDeliveryFee > 0 ? `+${formatNaira(alt.extraDeliveryFee)}` : '₦0.00 (Unchanged)'}
-                                </Text>
-                              </View>
-                            </View>
+                              {/* Extended Delivery Fee Preview (combined Bolt fee — zero markup % displayed) */}
+                              {alt.hasOtherItems && (
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 5, gap: 8 }}>
+                                  <Text style={{ fontSize: 11, color: '#64748B', flex: 1 }}>
+                                    Multi-Store Extended Delivery:
+                                  </Text>
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309', flexShrink: 0 }}>
+                                    +{formatNaira(alt.multiStoreExtraDeliveryFee)}
+                                  </Text>
+                                </View>
+                              )}
 
-                            {/* Net financial impact banner */}
-                            <View
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                marginTop: 6,
-                                paddingTop: 6,
-                                borderTopWidth: 1,
-                                borderTopColor: isSelected ? '#BBF7D0' : '#E2E8F0',
-                              }}
-                            >
-                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>
-                                Total Adjustment:
-                              </Text>
-                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                {isTopUp && (
-                                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#D97706' }}>
-                                    Top-Up: +{formatNaira(netDiff)}
+                              {alt.canMoveFullOrder && alt.hasOtherItems && (
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 8 }}>
+                                  <Text style={{ fontSize: 11, color: '#059669', fontWeight: '700', flex: 1 }}>
+                                    Move Entire Order Here (1 Stop):
                                   </Text>
-                                )}
-                                {isRefund && (
-                                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#059669' }}>
-                                    Wallet Refund: -{formatNaira(Math.abs(netDiff))}
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#059669', flexShrink: 0 }}>
+                                    ₦0 Extra Delivery
                                   </Text>
-                                )}
-                                {isEven && (
-                                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#059669' }}>
-                                    No Extra Charge
-                                  </Text>
-                                )}
-                              </View>
+                                </View>
+                              )}
                             </View>
                           </TouchableOpacity>
                         );
                       })}
 
-                      {/* Primary Switch Store Action Button */}
+                      {/* Action Buttons for Selected Open Shop */}
                       {selectedAlt && (
-                        <TouchableOpacity
-                          style={{
-                            backgroundColor: COLORS.emeraldDeep,
-                            borderRadius: 14,
-                            paddingVertical: 16,
-                            paddingHorizontal: 16,
-                            alignItems: 'center',
-                            marginBottom: 16,
-                            shadowColor: COLORS.emeraldDeep,
-                            shadowOffset: { width: 0, height: 4 },
-                            shadowOpacity: 0.3,
-                            shadowRadius: 6,
-                            elevation: 4,
-                          }}
-                          onPress={() => handleSwitchStoreForOutOfStock(pendingOutOfStockOrder, selectedAlt)}
-                          activeOpacity={0.85}
-                        >
-                          <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF', textAlign: 'center' }}>
-                            {selectedAlt.netDiff > 0
-                              ? `💳 Top-Up ${formatNaira(selectedAlt.netDiff)} & Switch to ${selectedAlt.storeName}`
-                              : selectedAlt.netDiff < 0
-                                ? `✓ Switch to ${selectedAlt.storeName} (Refund ${formatNaira(Math.abs(selectedAlt.netDiff))} to Wallet)`
-                                : `✓ Switch to ${selectedAlt.storeName} (No Extra Cost)`}
-                          </Text>
-                        </TouchableOpacity>
+                        <View style={{ gap: 10, marginBottom: 16 }}>
+                          {/* OPTION A: Move Entire Order (shown when shop has ALL order items) */}
+                          {selectedAlt.canMoveFullOrder && (
+                            <TouchableOpacity
+                              style={{
+                                backgroundColor: COLORS.emeraldDeep,
+                                borderRadius: 14,
+                                paddingVertical: 15,
+                                paddingHorizontal: 14,
+                                alignItems: 'center',
+                                shadowColor: COLORS.emeraldDeep,
+                                shadowOffset: { width: 0, height: 4 },
+                                shadowOpacity: 0.28,
+                                shadowRadius: 6,
+                                elevation: 4,
+                              }}
+                              onPress={() => handleSwitchStoreForOutOfStock(pendingOutOfStockOrder, selectedAlt, 'full_transfer')}
+                              activeOpacity={0.85}
+                            >
+                              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#FFFFFF', textAlign: 'center' }}>
+                                {selectedAlt.hasOtherItems
+                                  ? `🏪 Move Entire Order to ${selectedAlt.storeName}`
+                                  : `🏪 Buy From ${selectedAlt.storeName}`}
+                              </Text>
+                              <Text style={{ fontSize: 11, fontWeight: '600', color: '#D1FAE5', textAlign: 'center', marginTop: 3 }}>
+                                {selectedAlt.fullOrderNetDiff > 0
+                                  ? `Single delivery (no extra delivery fee) • Top-Up +${formatNaira(selectedAlt.fullOrderNetDiff)}`
+                                  : selectedAlt.fullOrderNetDiff < 0
+                                    ? `Single delivery • Save & Refund ${formatNaira(Math.abs(selectedAlt.fullOrderNetDiff))} to Wallet`
+                                    : 'Single delivery • Get everything from this shop at no extra cost'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+
+                          {/* OPTION B: Buy ONLY This Product (Multi-Store Delivery with Bolt Extended Fee) */}
+                          {selectedAlt.hasOtherItems && (
+                            <TouchableOpacity
+                              style={{
+                                backgroundColor: selectedAlt.canMoveFullOrder ? '#EFF6FF' : COLORS.emeraldDeep,
+                                borderWidth: selectedAlt.canMoveFullOrder ? 1.5 : 0,
+                                borderColor: '#2563EB',
+                                borderRadius: 14,
+                                paddingVertical: 15,
+                                paddingHorizontal: 14,
+                                alignItems: 'center',
+                              }}
+                              onPress={() => handleSwitchStoreForOutOfStock(pendingOutOfStockOrder, selectedAlt, 'multistore')}
+                              activeOpacity={0.85}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 13.5,
+                                  fontWeight: '800',
+                                  color: selectedAlt.canMoveFullOrder ? '#1E40AF' : '#FFFFFF',
+                                  textAlign: 'center',
+                                }}
+                              >
+                                {`🛵 Buy Only "${proposal.originalItemName}" Here (Multi-Store)`}
+                              </Text>
+                              <Text
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: '600',
+                                  color: selectedAlt.canMoveFullOrder ? '#3B82F6' : '#D1FAE5',
+                                  textAlign: 'center',
+                                  marginTop: 3,
+                                }}
+                              >
+                                {selectedAlt.multiStoreNetDiff > 0
+                                  ? `Extended Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)} • Total Top-Up +${formatNaira(selectedAlt.multiStoreNetDiff)}`
+                                  : selectedAlt.multiStoreNetDiff < 0
+                                    ? `Extended Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)} • Refund ${formatNaira(Math.abs(selectedAlt.multiStoreNetDiff))}`
+                                    : `Extended Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)} • No Extra Charge`}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
                       )}
                     </View>
                   ) : (
@@ -29684,7 +29794,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                       }}
                     >
                       <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center' }}>
-                        No alternate shops currently have "{proposal.originalItemName}" in stock.
+                        No nearby open shops currently have "{proposal.originalItemName}" in stock.
                       </Text>
                     </View>
                   )}
