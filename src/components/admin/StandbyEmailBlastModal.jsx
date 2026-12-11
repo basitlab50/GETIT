@@ -68,20 +68,44 @@ function buildBrandedHtml(personalizedBody, subject, bookingUrl = '') {
   </div>`;
 }
 
+const RECIPIENT_GROUPS = [
+  { id: 'STANDBY', label: '⏳ Standby' },
+  { id: 'SECOND_STANDBY', label: '⏳ Second Standby' },
+  { id: 'SHORTLISTED', label: '⭐ Shortlisted for 1-on-1 Interview' },
+  { id: 'APPROVED_ONBOARDED', label: '✓ Approved & Onboarded' },
+  { id: 'REJECTED', label: '✕ Rejected' },
+  { id: 'PENDING_REVIEW', label: '● Pending Review' },
+  { id: 'ALL', label: '📋 All Applicants' },
+];
+
 export default function StandbyEmailBlastModal({
   isOpen,
   onClose,
   standbyApplicants = [],
+  allApplicants = [],
+  initialTargetGroup = 'STANDBY',
   defaultBookingUrl = DEFAULT_BOOKING_LINK,
   onBlastComplete,
 }) {
-  const validRecipients = useMemo(
-    () =>
-      (Array.isArray(standbyApplicants) ? standbyApplicants : []).filter(
-        (a) => a && a.email && String(a.email).includes('@')
-      ),
-    [standbyApplicants]
-  );
+  const sourcePool = useMemo(() => {
+    const all = Array.isArray(allApplicants) && allApplicants.length > 0 ? allApplicants : standbyApplicants;
+    return (Array.isArray(all) ? all : []).filter((a) => a && a.email && String(a.email).includes('@'));
+  }, [allApplicants, standbyApplicants]);
+
+  const [targetGroup, setTargetGroup] = useState(initialTargetGroup || 'STANDBY');
+
+  const countForGroup = (groupId) => {
+    if (groupId === 'ALL') return sourcePool.length;
+    return sourcePool.filter((a) => (a.status || 'PENDING_REVIEW') === groupId).length;
+  };
+
+  const validRecipients = useMemo(() => {
+    if (targetGroup === 'ALL') return sourcePool;
+    return sourcePool.filter((a) => (a.status || 'PENDING_REVIEW') === targetGroup);
+  }, [sourcePool, targetGroup]);
+
+  const activeGroupLabel =
+    RECIPIENT_GROUPS.find((g) => g.id === targetGroup)?.label || 'Selected Candidates';
 
   const [subject, setSubject] = useState(DEFAULT_SUBJECT);
   const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_BODY);
@@ -95,13 +119,19 @@ export default function StandbyEmailBlastModal({
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedIds(new Set(validRecipients.map((r) => r.id)));
+      setTargetGroup(initialTargetGroup || 'STANDBY');
       setBookingUrl(defaultBookingUrl || DEFAULT_BOOKING_LINK);
       setDeliveryLogs([]);
       setTestResultMsg('');
       setProgress({ total: 0, sent: 0, failed: 0, currentName: '' });
     }
-  }, [isOpen, validRecipients, defaultBookingUrl]);
+  }, [isOpen, initialTargetGroup, defaultBookingUrl]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedIds(new Set(validRecipients.map((r) => r.id)));
+    }
+  }, [isOpen, validRecipients]);
 
   if (!isOpen) return null;
 
@@ -254,10 +284,10 @@ export default function StandbyEmailBlastModal({
         >
           <div>
             <div style={{ fontSize: '10.5px', fontWeight: 800, letterSpacing: '1px', color: '#DDD6FE', textTransform: 'uppercase' }}>
-              STANDBY SELECTION BROADCAST • RESEND VERIFIED (careers@getitng.com)
+              CANDIDATE EMAIL BROADCAST • RESEND VERIFIED (careers@getitng.com)
             </div>
             <h3 style={{ margin: '3px 0 0 0', fontSize: '18px', fontWeight: 900 }}>
-              📧 Email All Standby Candidates ({selectedRecipients.length} of {validRecipients.length} Selected)
+              📧 Email {activeGroupLabel} ({selectedRecipients.length} of {validRecipients.length} Selected)
             </h3>
           </div>
           <button
@@ -283,6 +313,43 @@ export default function StandbyEmailBlastModal({
 
         {/* Scrollable Body */}
         <div style={{ padding: '20px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {/* Recipient Group Selector Dropdown */}
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: '12px',
+              background: '#F5F3FF',
+              border: '1.5px solid #C4B5FD',
+            }}
+          >
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 900, color: '#5B21B6', marginBottom: '6px' }}>
+              🎯 Select Recipient Group to Email *
+            </label>
+            <select
+              value={targetGroup}
+              onChange={(e) => setTargetGroup(e.target.value)}
+              disabled={isSending}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1.5px solid #8B5CF6',
+                background: '#FFFFFF',
+                fontSize: '13.5px',
+                fontWeight: 800,
+                color: '#1E1B4B',
+                cursor: 'pointer',
+                boxSizing: 'border-box',
+              }}
+            >
+              {RECIPIENT_GROUPS.map((grp) => (
+                <option key={grp.id} value={grp.id}>
+                  {grp.label} ({countForGroup(grp.id)} candidates with email)
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Subject */}
           <div>
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>

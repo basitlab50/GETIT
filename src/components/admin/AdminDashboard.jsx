@@ -7011,10 +7011,10 @@ export default function AdminDashboard() {
                 gap: '6px',
                 boxShadow: '0 2px 8px rgba(109, 40, 217, 0.25)',
               }}
-              title="Send a personalized selection & interview alert email to all Standby candidates"
+              title="Send a personalized booking or status email to Standby, Second Standby, Shortlisted, Approved, or Rejected candidates"
             >
               <Mail size={14} />
-              <span>Email All Standby ({standbyCount})</span>
+              <span>Email Candidates</span>
             </button>
             <button
               type="button"
@@ -8906,6 +8906,8 @@ export default function AdminDashboard() {
           isOpen={showStandbyBlastModal}
           onClose={() => setShowStandbyBlastModal(false)}
           standbyApplicants={managementApplications.filter((a) => a.status === 'STANDBY')}
+          allApplicants={managementApplications}
+          initialTargetGroup={mgmtAppsFilter !== 'ALL' ? mgmtAppsFilter : 'STANDBY'}
           defaultBookingUrl={interviewBookingScheduleUrl}
           onBlastComplete={({ total, sent, failed, subject }) => {
             recordAudit({
