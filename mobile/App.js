@@ -2722,8 +2722,13 @@ export default function App() {
         prev.forEach((o) => orderMap.set(o.id, o));
         cloudOrders.forEach((co) => {
           const existing = orderMap.get(co.id);
+          const incomingHasNewOosResolution =
+            co.outOfStockProposal &&
+            isProposalResolvedStatus(co.outOfStockProposal.status) &&
+            !(existing?.outOfStockProposal && isProposalResolvedStatus(existing.outOfStockProposal.status));
           const isRecentLocalMutation =
             existing &&
+            !incomingHasNewOosResolution &&
             lastOrderMutationTimestampRef.current[co.id] &&
             Date.now() - lastOrderMutationTimestampRef.current[co.id] < 9000;
           const isLocalStoreSwitched =
@@ -5213,16 +5218,18 @@ export default function App() {
         const myStoreId = currentMerchantStoreRef.current?.id;
         const myStoreName = (currentMerchantStoreRef.current?.name || '').trim().toLowerCase();
 
-        // Check if this merchant owns any stop in the payload
-        const isTargetedToMyStore =
-          (myStoreId && (String(payload.storeId) === String(myStoreId) || String(payload.targetStoreId) === String(myStoreId))) ||
-          (myStoreName && payload.storeName && payload.storeName.trim().toLowerCase() === myStoreName) ||
-          (Array.isArray(payload.stops) &&
-            payload.stops.some(
-              (st) =>
-                (myStoreId && st.storeId && String(st.storeId) === String(myStoreId)) ||
-                (myStoreName && st.storeName && st.storeName.trim().toLowerCase() === myStoreName)
-            ));
+        // Check if this merchant owns any stop in the payload (when targetStoreId is set, only alert that newly added store)
+        const isTargetedToMyStore = payload.targetStoreId
+          ? (myStoreId && String(payload.targetStoreId) === String(myStoreId)) ||
+            (myStoreName && payload.targetStoreName && payload.targetStoreName.trim().toLowerCase() === myStoreName)
+          : (myStoreId && String(payload.storeId) === String(myStoreId)) ||
+            (myStoreName && payload.storeName && payload.storeName.trim().toLowerCase() === myStoreName) ||
+            (Array.isArray(payload.stops) &&
+              payload.stops.some(
+                (st) =>
+                  (myStoreId && st.storeId && String(st.storeId) === String(myStoreId)) ||
+                  (myStoreName && st.storeName && st.storeName.trim().toLowerCase() === myStoreName)
+              ));
 
         if (appModeRef.current === 'merchant' && isTargetedToMyStore && event.eventType === 'MERCHANT_NEW_ORDER') {
           try {
@@ -9808,6 +9815,43 @@ export default function App() {
     return ord;
   };
 
+  // Strictly returns ONLY the items belonging to this merchant's store (never leaks items moved to another shop)
+  const getMerchantItemsForOrder = (ord, store = currentMerchantStore) => {
+    if (!ord) return [];
+    const matchingStop = getMerchantStopForOrder(ord, store);
+    const storeIdStr = store?.id ? String(store.id) : null;
+    const storeNameLower = (store?.name || '').trim().toLowerCase();
+
+    // Check if an item was moved away from this store via multi-store out-of-stock switch
+    const oos = ord.outOfStockProposal;
+    const isMovedAwayFromThisStore = (it) => {
+      if (!oos || oos.status !== 'switched_multistore') return false;
+      const movedFromMe =
+        (storeIdStr && oos.storeId && String(oos.storeId) === storeIdStr) ||
+        (storeNameLower && oos.storeName && oos.storeName.trim().toLowerCase() === storeNameLower);
+      if (!movedFromMe) return false;
+      const movedName = (oos.originalItemName || '').trim().toLowerCase();
+      return (
+        (it.id && oos.originalItemId && String(it.id) === String(oos.originalItemId)) ||
+        (it.productId && oos.originalItemId && String(it.productId) === String(oos.originalItemId)) ||
+        (movedName && (it.name || '').trim().toLowerCase() === movedName)
+      );
+    };
+
+    if (matchingStop && matchingStop !== ord && Array.isArray(matchingStop.items)) {
+      return matchingStop.items.filter((it) => !isMovedAwayFromThisStore(it));
+    }
+
+    const baseItems = Array.isArray(ord.items) ? ord.items : [];
+    if (!store) return baseItems;
+    return baseItems.filter((it) => {
+      if (isMovedAwayFromThisStore(it)) return false;
+      if (it.storeId && storeIdStr && String(it.storeId) !== storeIdStr) return false;
+      if (it.storeName && storeNameLower && it.storeName.trim().toLowerCase() !== storeNameLower) return false;
+      return true;
+    });
+  };
+
   const getMerchantStopStatus = (ord, store = currentMerchantStore) => {
     const matchingStop = getMerchantStopForOrder(ord, store);
     if (matchingStop) {
@@ -10111,8 +10155,7 @@ export default function App() {
           const oPhone = (o.customerPhone || o.customer_phone || '').replace(/\D/g, '');
           const matchesPhone = Boolean(cleanQPhone && oPhone && (oPhone.includes(cleanQPhone) || cleanQPhone.includes(oPhone)));
           const matchesAddress = (o.customerAddress || o.customer_address || '').toLowerCase().includes(q);
-          const matchingStop = getMerchantStopForOrder(o, currentMerchantStore);
-          const items = (matchingStop?.items && matchingStop.items.length > 0) ? matchingStop.items : o.items;
+          const items = getMerchantItemsForOrder(o, currentMerchantStore);
           const matchesItem = (items || []).some((it) => (it.name || '').toLowerCase().includes(q));
           if (!matchesId && !matchesCust && !matchesPhone && !matchesAddress && !matchesItem) {
             return false;
@@ -12234,11 +12277,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
       broadcastLiveEvent('MERCHANT_NEW_ORDER', {
         orderId: order.id,
-        storeId: targetStore.id,
-        storeName: targetStore.name,
+        targetStoreId: targetStore.id,
+        targetStoreName: targetStore.name,
+        storeId: updatedOrderObj.storeId,
+        storeName: updatedOrderObj.storeName,
         order: updatedOrderObj,
         customerName: order.customerName || 'Customer',
-        total: Number(matchedProduct.price) * qty,
+        total: updatedOrderObj.total,
       });
     }
 
@@ -23455,10 +23500,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
                       ? expandedMerchantOrderIds.includes(ord.id)
                       : !collapsedMerchantOrderIds.includes(ord.id);
                     const showCustomerChat = !isDone && merchantOrderFilter !== 'completed' && merchantOrderFilter !== 'all';
-                    const itemsList = (matchingStop?.items && matchingStop.items.length > 0) ? matchingStop.items : ord.items;
-                    const itemsCount = (matchingStop && matchingStop.items && matchingStop.items.length > 0)
-                      ? matchingStop.items.reduce((s, it) => s + (Number(it.qty) || 1), 0)
-                      : (ord.itemsCount || itemsList?.length || 0);
+                    const itemsList = getMerchantItemsForOrder(ord, currentMerchantStore);
+                    const itemsCount = itemsList.reduce((s, it) => s + (Number(it.qty) || 1), 0);
                     const earningsAmount = getMerchantOrderProductAmount(ord);
 
                     return (
@@ -23663,7 +23706,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                             {/* Items ordered */}
                             <View style={styles.mItemsList}>
-                              {((matchingStop?.items && matchingStop.items.length > 0) ? matchingStop.items : ord.items)?.map((it, idx) => {
+                              {itemsList.map((it, idx) => {
                                 const isRefunded = it.refunded || it.status === 'refunded';
                                 const isReplaced = it.replaced || it.status === 'replaced';
                                 const isPending =
@@ -23684,7 +23727,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                         flexDirection: 'column',
                                         alignItems: 'stretch',
                                         paddingVertical: 8,
-                                        borderBottomWidth: idx < (((matchingStop?.items && matchingStop.items.length > 0) ? matchingStop.items : ord.items).length - 1) ? 1 : 0,
+                                        borderBottomWidth: idx < (itemsList.length - 1) ? 1 : 0,
                                         borderBottomColor: '#F1F5F9',
                                       },
                                     ]}

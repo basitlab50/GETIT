@@ -1673,3 +1673,13 @@ ENTRY 113 - FIX PROPOSAL RE-OPEN LOOP & MERCHANT PENDING DISPATCH LOCK
   * Stopped clearing replacementProposal to null in handleSwitchStoreForOutOfStock (which mergeProposalField ignored on merchant devices, leaving status: 'pending' stuck); now persists an explicitly resolved replacementProposal object.
   * Added cross-proposal reconciliation in syncOrdersFromCloud, realtime ORDER_UPDATE, and readyMerchantOrder so once outOfStockProposal is resolved (switched_full, switched_multistore, refunded, resolved), any stale pending replacementProposal is immediately unlocked — while genuinely pending customer decisions still pause dispatch as expected.
   * Verified mobile/App.js parses cleanly with @babel/parser (PARSE_OK).
+
+========================================================================
+ENTRY 114 - IMMEDIATELY REMOVE MOVED ITEM FROM SHOP 1 IN MULTI-STORE SWITCH
+========================================================================
+- File Updated: mobile/App.js
+- Fixed why an out-of-stock item moved to Shop 2 via Multi-Store Delivery still appeared in Shop 1's order list:
+  * Added getMerchantItemsForOrder(ord, store) helper used by Merchant Order Card, item counts, and search: strictly renders only that store's stop items and strips any item moved away via switched_multistore or assigned to another shop.
+  * Fixed syncOrdersFromCloud so a newly resolved cloud outOfStockProposal immediately updates stops and items on Shop 1's device instead of being blocked by the 9-second local mutation guard.
+  * Fixed MERCHANT_NEW_ORDER broadcast in multi-store switch to pass targetStoreId/targetStoreName without overwriting master storeId/total and without alerting Shop 1 as a new order.
+  * Verified mobile/App.js parses cleanly with @babel/parser (PARSE_OK).
