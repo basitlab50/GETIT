@@ -21,7 +21,23 @@ Warm regards,
 GETIT Executive Management & Recruitment Desk
 https://getitng.com`;
 
-function buildBrandedHtml(personalizedBody, subject, bookingUrl = '') {
+const REJECTION_SUBJECT = 'Update on Your GETIT Management Role Application';
+const REJECTION_BODY = `Dear {{name}},
+
+Thank you for your interest in joining GETIT and for taking the time to participate in our recruitment process for the Management Role.
+
+After carefully reviewing your application and considering the requirements of the position, we regret to inform you that you have not been selected to proceed to the next stage of recruitment.
+
+This was a competitive selection process, and we appreciate the time, effort, and interest you demonstrated throughout the process.
+
+We encourage you to keep an eye out for future opportunities at GETIT, as there may be other positions that better match your experience and qualifications.
+
+We wish you every success in your career and future endeavours.
+
+Kind regards,
+GETIT Recruitment Team`;
+
+function buildBrandedHtml(personalizedBody, subject, bookingUrl = '', isRejection = false) {
   const escaped = String(personalizedBody || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -32,8 +48,10 @@ function buildBrandedHtml(personalizedBody, subject, bookingUrl = '') {
     .join('');
 
   const cleanBookingUrl = String(bookingUrl || '').trim();
-  const bookingBlock = cleanBookingUrl
-    ? `
+  const bookingBlock =
+    isRejection || !cleanBookingUrl
+      ? ''
+      : `
         <div style="margin-top:22px; padding:20px; border-radius:14px; background:#F0FDFA; border:2px solid #059669; text-align:center;">
           <div style="font-size:12px; font-weight:800; color:#047857; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:10px;">
             📅 Select Your Available 1-on-1 Interview Time
@@ -44,11 +62,11 @@ function buildBrandedHtml(personalizedBody, subject, bookingUrl = '') {
           <div style="font-size:11.5px; color:#065F46; margin-top:10px; word-break:break-all;">
             Or copy this link: <a href="${cleanBookingUrl}" target="_blank" rel="noreferrer" style="color:#047857; font-weight:700;">${cleanBookingUrl}</a>
           </div>
-        </div>`
-    : `
-        <div style="margin-top:20px; padding:14px 16px; border-radius:10px; background:#F0FDFA; border:1px solid #99F6E4; color:#0F766E; font-size:13px; font-weight:700;">
-          📅 Virtual 1-on-1 Interview • 🔗 Your Google Meet booking link will be shared shortly
         </div>`;
+
+  const footerNote = isRejection
+    ? 'Sent officially by GETIT Nigeria Recruitment Team (careers@getitng.com).'
+    : 'Sent officially by GETIT Nigeria Careers Desk (careers@getitng.com). Please do not share confidential interview links once received.';
 
   return `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background:#F1F5F9; padding:28px 16px;">
@@ -62,7 +80,7 @@ function buildBrandedHtml(personalizedBody, subject, bookingUrl = '') {
         ${bookingBlock}
       </div>
       <div style="padding:16px 28px; background:#F8FAFC; border-top:1px solid #E2E8F0; font-size:11.5px; color:#64748B;">
-        Sent officially by GETIT Nigeria Careers Desk (careers@getitng.com). Please do not share confidential interview links once received.
+        ${footerNote}
       </div>
     </div>
   </div>`;
@@ -117,10 +135,23 @@ export default function StandbyEmailBlastModal({
   const [progress, setProgress] = useState({ total: 0, sent: 0, failed: 0, currentName: '' });
   const [deliveryLogs, setDeliveryLogs] = useState([]);
 
+  const applyTemplateForGroup = (grpId) => {
+    if (grpId === 'REJECTED') {
+      setSubject(REJECTION_SUBJECT);
+      setBodyTemplate(REJECTION_BODY);
+      setBookingUrl('');
+    } else {
+      setSubject(DEFAULT_SUBJECT);
+      setBodyTemplate(DEFAULT_BODY);
+      setBookingUrl(defaultBookingUrl || DEFAULT_BOOKING_LINK);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
-      setTargetGroup(initialTargetGroup || 'STANDBY');
-      setBookingUrl(defaultBookingUrl || DEFAULT_BOOKING_LINK);
+      const initGrp = initialTargetGroup || 'STANDBY';
+      setTargetGroup(initGrp);
+      applyTemplateForGroup(initGrp);
       setDeliveryLogs([]);
       setTestResultMsg('');
       setProgress({ total: 0, sent: 0, failed: 0, currentName: '' });
@@ -147,9 +178,10 @@ export default function StandbyEmailBlastModal({
   const selectedRecipients = validRecipients.filter((r) => selectedIds.has(r.id));
 
   const dispatchSingleEmail = async ({ to, fullName }) => {
-    const cleanName = fullName || 'Candidate';
+    const cleanName = fullName || 'Applicant';
     const personalizedBody = bodyTemplate.replace(/\{\{\s*name\s*\}\}/gi, cleanName);
-    const html = buildBrandedHtml(personalizedBody, subject, bookingUrl);
+    const isRejection = targetGroup === 'REJECTED';
+    const html = buildBrandedHtml(personalizedBody, subject, isRejection ? '' : bookingUrl, isRejection);
 
     const gw = getGatewayConfig();
     const res = await fetch('/api/send-email', {
@@ -327,7 +359,11 @@ export default function StandbyEmailBlastModal({
             </label>
             <select
               value={targetGroup}
-              onChange={(e) => setTargetGroup(e.target.value)}
+              onChange={(e) => {
+                const nextGrp = e.target.value;
+                setTargetGroup(nextGrp);
+                applyTemplateForGroup(nextGrp);
+              }}
               disabled={isSending}
               style={{
                 width: '100%',
