@@ -1955,6 +1955,7 @@ export default function App() {
     status === 'refunded' ||
     status === 'accepted' ||
     status === 'declined' ||
+    status === 'declined_for_switch' ||
     status === 'resolved';
 
   const mergeProposalField = (localProp, incomingProp) => {
@@ -2745,8 +2746,17 @@ export default function App() {
                 isMultiStore: preferLocalStoreAssignment
                   ? existing.isMultiStore
                   : (co.isMultiStore !== undefined ? co.isMultiStore : existing.isMultiStore),
-                replacementProposal: mergeProposalField(existing.replacementProposal, co.replacementProposal),
-                outOfStockProposal: mergeProposalField(existing.outOfStockProposal, co.outOfStockProposal),
+                ...(() => {
+                  let mergedRep = mergeProposalField(existing.replacementProposal, co.replacementProposal);
+                  let mergedOos = mergeProposalField(existing.outOfStockProposal, co.outOfStockProposal);
+                  if (mergedOos && isProposalResolvedStatus(mergedOos.status) && mergedRep?.status === 'pending') {
+                    mergedRep = { ...mergedRep, status: 'declined_for_switch', resolvedAt: mergedOos.resolvedAt || Date.now() };
+                  }
+                  if (mergedRep && (mergedRep.status === 'accepted' || mergedRep.status === 'declined') && mergedOos?.status === 'pending') {
+                    mergedOos = { ...mergedOos, status: 'resolved', resolvedAt: mergedRep.decidedAt || Date.now() };
+                  }
+                  return { replacementProposal: mergedRep, outOfStockProposal: mergedOos };
+                })(),
                 items:
                   preferLocalStoreAssignment ||
                   (existing.replacementProposal && isProposalResolvedStatus(existing.replacementProposal.status) && co.replacementProposal?.status === 'pending') ||
@@ -5322,8 +5332,17 @@ export default function App() {
                 ].filter(Boolean).map((n) => String(n).trim().toLowerCase()))),
                 storeId: payload.storeId || o.storeId,
                 storeName: payload.storeName || o.storeName,
-                replacementProposal: mergeProposalField(o.replacementProposal, payload.replacementProposal),
-                outOfStockProposal: mergeProposalField(o.outOfStockProposal, payload.outOfStockProposal),
+                ...(() => {
+                  let mergedRep = mergeProposalField(o.replacementProposal, payload.replacementProposal);
+                  let mergedOos = mergeProposalField(o.outOfStockProposal, payload.outOfStockProposal);
+                  if (mergedOos && isProposalResolvedStatus(mergedOos.status) && mergedRep?.status === 'pending') {
+                    mergedRep = { ...mergedRep, status: 'declined_for_switch', resolvedAt: mergedOos.resolvedAt || Date.now() };
+                  }
+                  if (mergedRep && (mergedRep.status === 'accepted' || mergedRep.status === 'declined') && mergedOos?.status === 'pending') {
+                    mergedOos = { ...mergedOos, status: 'resolved', resolvedAt: mergedRep.decidedAt || Date.now() };
+                  }
+                  return { replacementProposal: mergedRep, outOfStockProposal: mergedOos };
+                })(),
                 items: (payload.items && Array.isArray(payload.items) && payload.items.length > 0) ? payload.items : o.items,
                 itemsCount: payload.itemsCount || (payload.items ? payload.items.length : o.itemsCount),
                 subtotal: payload.subtotal !== undefined ? payload.subtotal : o.subtotal,
@@ -10517,10 +10536,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
   const readyMerchantOrder = (orderId) => {
     const targetOrder = orders.find((o) => o.id === orderId);
-    if (
-      targetOrder?.outOfStockProposal?.status === 'pending' ||
-      targetOrder?.replacementProposal?.status === 'pending'
-    ) {
+    const hasUnresolvedOos =
+      targetOrder?.outOfStockProposal?.status === 'pending' &&
+      !(targetOrder?.replacementProposal && (targetOrder.replacementProposal.status === 'accepted' || targetOrder.replacementProposal.status === 'declined'));
+    const hasUnresolvedRep =
+      targetOrder?.replacementProposal?.status === 'pending' &&
+      !(targetOrder?.outOfStockProposal && isProposalResolvedStatus(targetOrder.outOfStockProposal.status));
+    if (hasUnresolvedOos || hasUnresolvedRep) {
       Alert.alert(
         'Awaiting Customer Decision ⏳',
         'An out-of-stock resolution or replacement proposal is pending customer response. Further packaging and courier dispatch is paused until the customer responds.'
@@ -11868,6 +11890,14 @@ Support: help@getit.ng | Abuja, Nigeria`;
       ].filter(Boolean).map((n) => String(n).trim().toLowerCase()))
     );
 
+    // Explicitly resolve any prior replacementProposal (instead of setting null, which mergeProposalField would ignore on the merchant device)
+    const resolvedReplacementProposal = order.replacementProposal
+      ? { ...order.replacementProposal, status: 'declined_for_switch', resolvedAt: Date.now() }
+      : null;
+    if (resolvedReplacementProposal?.id) {
+      resolvedProposalIdsRef.current.add(resolvedReplacementProposal.id);
+    }
+
     let updatedOrderObj = null;
 
     if (isFullTransfer) {
@@ -11980,7 +12010,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         isDirectFallback: false,
         courierArrivedOutside: false,
         hasNotifiedArrived: false,
-        replacementProposal: null,
+        replacementProposal: resolvedReplacementProposal,
         outOfStockProposal: resolvedProposal,
       };
 
@@ -12167,7 +12197,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         isDirectFallback: false,
         courierArrivedOutside: false,
         hasNotifiedArrived: false,
-        replacementProposal: null,
+        replacementProposal: resolvedReplacementProposal,
         outOfStockProposal: resolvedProposal,
       };
 
@@ -12239,7 +12269,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
       legStartedAt: Date.now(),
       courierArrivedOutside: false,
       hasNotifiedArrived: false,
-      replacementProposal: null,
+      replacementProposal: updatedOrderObj.replacementProposal,
       outOfStockProposal: updatedOrderObj.outOfStockProposal,
     }).catch((err) => console.log('Supabase switch store error:', err?.message));
 
@@ -29394,10 +29424,17 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         }}
                         onPress={() => {
                           const targetOrderId = String(pendingReplacementOrder.id);
+                          const repPropId = p.id || pendingReplacementOrder.id;
                           const propKey = String(p.proposedAt || p.originalItemId || p.originalItemName || '');
+                          resolvedProposalIdsRef.current.add(repPropId);
                           resolvedProposalIdsRef.current.add(`rep:${targetOrderId}:${propKey}`);
                           lastOrderMutationTimestampRef.current[targetOrderId] = Date.now();
-                          setCustomerDismissedReplacementId(`${pendingReplacementOrder.id}_${p.proposedAt}`);
+                          setCustomerDismissedReplacementId(repPropId);
+                          const declinedRepProposal = {
+                            ...p,
+                            status: 'declined_for_switch',
+                            resolvedAt: Date.now(),
+                          };
                           const newOosProposal = {
                             id: `oos_rep_${targetOrderId}_${Date.now()}`,
                             status: 'pending',
@@ -29417,12 +29454,16 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               String(o.id) === targetOrderId
                                 ? {
                                     ...o,
-                                    replacementProposal: { ...p, status: 'declined_for_switch', resolvedAt: new Date().toISOString() },
+                                    replacementProposal: declinedRepProposal,
                                     outOfStockProposal: newOosProposal,
                                   }
                                 : o
                             )
                           );
+                          updateDatabaseOrderStatus(pendingReplacementOrder.id, {
+                            replacementProposal: declinedRepProposal,
+                            outOfStockProposal: newOosProposal,
+                          }).catch((err) => console.log('Supabase buy-from-another-shop sync error:', err?.message));
                           setCustomerDismissedOutOfStockId(null);
                           setSelectedAlternativeIndex(0);
                         }}

@@ -1661,3 +1661,15 @@ ENTRY 112 - BUY FROM ANOTHER OPEN SHOP (MULTI-STORE VS MOVE FULL ORDER)
     2) Buy Only That Missing Product there (multi-store delivery with combined extended delivery fee)
   * When a nearby open shop only has the missing item, presents the Multi-Store Delivery option cleanly.
   * Verified mobile/App.js JSX parses cleanly with @babel/parser (PARSE_OK).
+
+========================================================================
+ENTRY 113 - FIX PROPOSAL RE-OPEN LOOP & MERCHANT PENDING DISPATCH LOCK
+========================================================================
+- File Updated: mobile/App.js
+- Fixed Glitch 1 (Replacement Proposal modal popping back up after tapping "Buy From Another Shop"):
+  * Added 'declined_for_switch' to isProposalResolvedStatus so cloud sync never reverts it back to 'pending'.
+  * Persisted replacementProposal ('declined_for_switch') + outOfStockProposal ('pending') immediately to Supabase via updateDatabaseOrderStatus on tap, and matched dismissed ID with p.id || order.id.
+- Fixed Glitch 2 (Store side stuck on "Awaiting Customer Decision / replacement proposal is pending" after buyer resolved):
+  * Stopped clearing replacementProposal to null in handleSwitchStoreForOutOfStock (which mergeProposalField ignored on merchant devices, leaving status: 'pending' stuck); now persists an explicitly resolved replacementProposal object.
+  * Added cross-proposal reconciliation in syncOrdersFromCloud, realtime ORDER_UPDATE, and readyMerchantOrder so once outOfStockProposal is resolved (switched_full, switched_multistore, refunded, resolved), any stale pending replacementProposal is immediately unlocked — while genuinely pending customer decisions still pause dispatch as expected.
+  * Verified mobile/App.js parses cleanly with @babel/parser (PARSE_OK).
