@@ -1683,3 +1683,17 @@ ENTRY 114 - IMMEDIATELY REMOVE MOVED ITEM FROM SHOP 1 IN MULTI-STORE SWITCH
   * Fixed syncOrdersFromCloud so a newly resolved cloud outOfStockProposal immediately updates stops and items on Shop 1's device instead of being blocked by the 9-second local mutation guard.
   * Fixed MERCHANT_NEW_ORDER broadcast in multi-store switch to pass targetStoreId/targetStoreName without overwriting master storeId/total and without alerting Shop 1 as a new order.
   * Verified mobile/App.js parses cleanly with @babel/parser (PARSE_OK).
+
+========================================================================
+ENTRY 115 - FIX CLEAR ALL RESET, ADD CUSTOM SEARCH/ADD & ACTION BUTTON TOGGLE
+========================================================================
+- Files Updated: src/components/admin/StandbyEmailBlastModal.jsx, src/components/admin/AdminDashboard.jsx
+- Fixed Clear All snapping back to Select All:
+  * Removed reactive useEffect on validRecipients array reference (which recreated on parent re-renders and re-selected everyone). Now only initializes selection on modal open or explicit group dropdown change.
+- Added "✨ Custom (Search & Add Anyone)" to Select Recipient Group dropdown:
+  * Combines all applicants + staffAccounts + regionalManagersList (deduplicated by email).
+  * Includes real-time search bar (name/email/role), individual "+ Add" / "✓ Added" buttons, removable selected chips tray, and direct manual email entry.
+- Added "Include Action Button in Email" ON/OFF toggle switch:
+  * When toggled ON, displays editable Button Label Text + Button Link (URL) + live button preview, and injects a styled clickable CTA button into the sent HTML email.
+  * When toggled OFF, sends a clean email without any button.
+- Verified with `npm run build` (exit 0, built in 10.32s).

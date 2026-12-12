@@ -8907,6 +8907,7 @@ export default function AdminDashboard() {
           onClose={() => setShowStandbyBlastModal(false)}
           standbyApplicants={managementApplications.filter((a) => a.status === 'STANDBY')}
           allApplicants={managementApplications}
+          extraContacts={[...(staffAccounts || []), ...(regionalManagersList || [])]}
           initialTargetGroup={mgmtAppsFilter !== 'ALL' ? mgmtAppsFilter : 'STANDBY'}
           defaultBookingUrl={interviewBookingScheduleUrl}
           onBlastComplete={({ total, sent, failed, subject }) => {
