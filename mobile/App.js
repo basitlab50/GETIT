@@ -3976,60 +3976,87 @@ export default function App() {
       feeNote = 'A Bolt cancellation fee may apply if the rider is already close to pickup.';
     }
 
+    const executeBoltCancel = async (alsoCancelWholeOrder = false) => {
+      try {
+        const res = await cancelBoltRide(rideId, null, { environment: env, sandboxUuid: sbUuid });
+        if (!res?.success) {
+          Alert.alert('Could Not Cancel', res?.boltErrorCode || res?.data?.message || 'Ride may already be picked up or completed.');
+          return;
+        }
+        const cancelAlert = alsoCancelWholeOrder
+          ? `⚠️ Order ${ord.id} and Bolt ride BOLT-${rideId} were cancelled before pickup.`
+          : `⚠️ Bolt ride BOLT-${rideId} was cancelled before pickup. Tap Retry Bolt Motorbike to request a new rider.`;
+        const updatedRider = {
+          ...(ord.boltRider || {}),
+          boltState: 'CLIENT_CANCELLED',
+          isCancellable: false,
+          isTerminal: true,
+          isSearchingDriver: false,
+          journeyAlert: cancelAlert,
+        };
+        const nextStatus = alsoCancelWholeOrder ? 'Cancelled' : 'Looking for Courier';
+        if (alsoCancelWholeOrder && Number(ord.total) > 0 && appModeRef.current === 'customer') {
+          setCustomerWalletBalance((prev) => prev + Number(ord.total));
+        }
+        updateAndPersistOrders((prev) =>
+          prev.map((o) =>
+            o.id === ord.id
+              ? {
+                  ...o,
+                  status: nextStatus,
+                  boltStatus: 'CLIENT_CANCELLED',
+                  boltRider: updatedRider,
+                  courierSearching: false,
+                  journeyAlert: cancelAlert,
+                  ...(alsoCancelWholeOrder
+                    ? {
+                        cancellationReason: 'Cancelled before pickup (Bolt ride cancelled)',
+                        cancelledAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                      }
+                    : {}),
+                }
+              : o
+          )
+        );
+        broadcastLiveEvent('ORDER_UPDATE', {
+          orderId: ord.id,
+          status: nextStatus,
+          boltStatus: 'CLIENT_CANCELLED',
+          boltRider: updatedRider,
+          courierSearching: false,
+          journeyAlert: cancelAlert,
+        });
+        updateDatabaseOrderStatus(ord.id, {
+          status: nextStatus,
+          boltStatus: 'CLIENT_CANCELLED',
+          boltRider: updatedRider,
+          journeyAlert: cancelAlert,
+        }).catch(() => {});
+        Alert.alert(
+          alsoCancelWholeOrder ? 'Order & Bolt Ride Cancelled ✅' : 'Bolt Ride Cancelled ✅',
+          alsoCancelWholeOrder
+            ? `Order ${ord.id} and Bolt ride BOLT-${rideId} have been cancelled.`
+            : `BOLT-${rideId} has been cancelled. You can tap "Retry Bolt Motorbike" to dispatch a new rider.`
+        );
+      } catch (err) {
+        Alert.alert('Cancellation Error', err?.message || 'Failed to cancel Bolt ride.');
+      }
+    };
+
     Alert.alert(
-      'Cancel Live Bolt Motorbike?',
-      `Order ${ord.id} (BOLT-${rideId})\n\n${feeNote}\n\nCancel this Bolt motorbike ride now?`,
+      'Cancel Live Bolt Ride?',
+      `Order ${ord.id} (BOLT-${rideId})\n\n${feeNote}\n\nWhat would you like to cancel?`,
       [
         { text: 'Keep Ride', style: 'cancel' },
         {
-          text: 'Cancel Bolt Ride',
+          text: 'Cancel Bolt Rider Only',
           style: 'destructive',
-          onPress: async () => {
-            try {
-              const res = await cancelBoltRide(rideId, null, { environment: env, sandboxUuid: sbUuid });
-              if (!res?.success) {
-                Alert.alert('Could Not Cancel', res?.boltErrorCode || res?.data?.message || 'Ride may already be picked up or completed.');
-                return;
-              }
-              const cancelAlert = `⚠️ Bolt Motorbike ride BOLT-${rideId} was cancelled before pickup. Tap Retry Bolt to request a new rider.`;
-              const updatedRider = {
-                ...(ord.boltRider || {}),
-                boltState: 'CLIENT_CANCELLED',
-                isCancellable: false,
-                isTerminal: true,
-                isSearchingDriver: false,
-                journeyAlert: cancelAlert,
-              };
-              updateAndPersistOrders((prev) =>
-                prev.map((o) =>
-                  o.id === ord.id
-                    ? {
-                        ...o,
-                        boltStatus: 'CLIENT_CANCELLED',
-                        boltRider: updatedRider,
-                        courierSearching: false,
-                        journeyAlert: cancelAlert,
-                      }
-                    : o
-                )
-              );
-              broadcastLiveEvent('ORDER_UPDATE', {
-                orderId: ord.id,
-                boltStatus: 'CLIENT_CANCELLED',
-                boltRider: updatedRider,
-                courierSearching: false,
-                journeyAlert: cancelAlert,
-              });
-              updateDatabaseOrderStatus(ord.id, {
-                boltStatus: 'CLIENT_CANCELLED',
-                boltRider: updatedRider,
-                journeyAlert: cancelAlert,
-              }).catch(() => {});
-              Alert.alert('Bolt Ride Cancelled', `BOLT-${rideId} has been cancelled.`);
-            } catch (err) {
-              Alert.alert('Cancellation Error', err?.message || 'Failed to cancel Bolt ride.');
-            }
-          },
+          onPress: () => executeBoltCancel(false),
+        },
+        {
+          text: 'Cancel Rider & Order',
+          style: 'destructive',
+          onPress: () => executeBoltCancel(true),
         },
       ]
     );

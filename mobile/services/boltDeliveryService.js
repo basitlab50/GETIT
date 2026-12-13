@@ -47,6 +47,7 @@ export const BOLT_TERMINAL_STATES = new Set([
 
 export const BOLT_CANCELLABLE_STATES = new Set([
   'SEARCHING',
+  'HEADING_TO_STORE',
   'DRIVER_ON_ROUTE_TO_CLIENT',
   'ARRIVED_AT_CLIENT',
 ]);
