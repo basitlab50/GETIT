@@ -40,7 +40,18 @@ import {
   setAudioModeAsync,
   AudioModule,
 } from 'expo-audio';
-import { SAMPLE_BOLT_RIDERS, requestBoltDelivery } from './services/boltDeliveryService';
+import {
+  SAMPLE_BOLT_RIDERS,
+  requestBoltDelivery,
+  pollBoltRideDetails,
+  getBoltRideLocation,
+  getBoltCancellationFee,
+  cancelBoltRide,
+  getBoltRideReceipt,
+  getBoltConfig,
+  BOLT_TERMINAL_STATES,
+  BOLT_CANCELLABLE_STATES,
+} from './services/boltDeliveryService';
 import { sendSmsOtp, sendEmailOtp, sendWelcomeSignupEmail } from './services/otpDispatchService';
 import { NIGERIAN_GROCERIES_CATALOG } from './data/nigerianGroceriesCatalog';
 import { REAL_ROAD_LEGS, REAL_ROAD_POINTS, REAL_ROAD_WAYPOINTS } from './realRoadRouteData';
@@ -1447,8 +1458,10 @@ function MerchantStraightLineTracker({ order, currentStore }) {
       {/* 2. Courier Info Row (Flex: 1 for rider name, compact PIN badge) */}
       <View style={styles.mStraightRiderRow}>
         <Text style={styles.mStraightRiderText} numberOfLines={1}>
-          Rider: <Text style={{ color: '#F8FAFC', fontWeight: '700' }}>{order.boltRider?.name || 'Musa Ibrahim'}</Text>
-          {order.boltRider?.vehicle && typeof order.boltRider.vehicle === 'string' ? ' (' + (order.boltRider.vehicle || '').split(' ')[0] + ')' : ''}
+          Rider: <Text style={{ color: '#F8FAFC', fontWeight: '700' }}>
+            {order.boltRider?.name || (order.boltProvider === 'bolt-api' ? 'Searching Bolt Motorbike...' : 'Assigning Courier...')}
+          </Text>
+          {order.boltRider?.plate ? ` • ${order.boltRider.plate}` : (order.boltRider?.vehicle && typeof order.boltRider.vehicle === 'string' ? ' (' + (order.boltRider.vehicle || '').split(' ')[0] + ')' : '')}
         </Text>
         <View style={styles.mStraightPinBadge}>
           <Text style={styles.mStraightPinBadgeText}>
@@ -2793,7 +2806,7 @@ export default function App() {
                   existing.transferredFromStoreName,
                   co.transferredFromStoreName,
                 ].filter(Boolean).map((n) => String(n).trim().toLowerCase()))),
-                boltRider: co.boltRider || existing.boltRider || ((co.status === 'On the Way' || existing.status === 'On the Way') ? {
+                boltRider: co.boltRider || existing.boltRider || ((co.status === 'On the Way' || existing.status === 'On the Way') && co.boltProvider !== 'bolt-api' && existing.boltProvider !== 'bolt-api' && co.boltProvider !== 'bolt-api-error' && existing.boltProvider !== 'bolt-api-error' ? {
                   id: 'bolt-rider-01',
                   name: 'Musa Ibrahim',
                   phone: '+234 803 294 1194',
@@ -2906,7 +2919,17 @@ export default function App() {
                   const exLegStart = Number(existing.legStartedAt) || 0;
                   return Math.max(coLegStart, exLegStart) || Date.now();
                 })(),
-                boltCoords: (existing.status === 'On the Way' && existing.boltCoords && !existing.courierArrivedOutside) ? existing.boltCoords : (co.boltCoords || existing.boltCoords),
+                boltRideId: co.boltRideId || co.boltRider?.rideId || existing.boltRideId || existing.boltRider?.rideId || null,
+                boltProvider: co.boltProvider || co.boltRider?.provider || existing.boltProvider || existing.boltRider?.provider || null,
+                boltIsSandbox: co.boltIsSandbox !== undefined ? Boolean(co.boltIsSandbox) : (co.boltRider?.isSandbox !== undefined ? Boolean(co.boltRider.isSandbox) : Boolean(existing.boltIsSandbox || existing.boltRider?.isSandbox)),
+                boltTrackingCode: co.boltTrackingCode || co.boltRider?.trackingCode || existing.boltTrackingCode || existing.boltRider?.trackingCode || null,
+                boltTrackingUrl: co.boltTrackingUrl || co.boltRider?.trackingUrl || existing.boltTrackingUrl || existing.boltRider?.trackingUrl || null,
+                boltCoords:
+                  ((co.boltProvider === 'bolt-api' || co.boltRider?.provider === 'bolt-api') && !co.boltIsSandbox && !co.boltRider?.isSandbox && co.boltCoords)
+                    ? co.boltCoords
+                    : (existing.status === 'On the Way' && existing.boltCoords && !existing.courierArrivedOutside)
+                      ? existing.boltCoords
+                      : (co.boltCoords || existing.boltCoords),
               }
               : co
           );
@@ -3497,13 +3520,23 @@ export default function App() {
     });
   }, [orders]);
 
+  // Helper: identifies orders backed by a live Bolt Production ride (never run fake simulator on these!)
+  function isLiveProductionBoltOrder(ord) {
+    if (!ord) return false;
+    const prov = ord.boltProvider || ord.boltRider?.provider;
+    const isSb = Boolean(ord.boltIsSandbox || ord.boltRider?.isSandbox);
+    if (prov === 'bolt-api-error') return true;
+    return prov === 'bolt-api' && !isSb && Boolean(ord.boltRideId || ord.boltRider?.rideId);
+  }
+
   // Deterministic Real-Time Courier Route Calculation based on elapsed wall-clock time
   function calculateOrderRiderProgress(ord, now = Date.now()) {
     if (
       !ord ||
       ord.status !== 'On the Way' ||
       ord.status === 'Cancelled' ||
-      ord.status === 'Delivered'
+      ord.status === 'Delivered' ||
+      isLiveProductionBoltOrder(ord)
     ) {
       return ord;
     }
@@ -3834,7 +3867,151 @@ export default function App() {
     };
   }
 
-  // Live Autonomous Multi-Stop Courier Real-Time Route Glide along Real Streets (Pure local animation)
+  // Refs for real-time Bolt Production polling (respecting Bolt API rate limits: details >=10s, location >=4s)
+  const boltPollOrdersRef = useRef([]);
+  const lastBoltDetailsPollRef = useRef({});
+  const boltPollBusyRef = useRef(false);
+  useEffect(() => {
+    boltPollOrdersRef.current = orders;
+  }, [orders]);
+
+  // Helper: human-friendly label for real Bolt on-demand ride states
+  const formatBoltStateLabel = (rawState) => {
+    const st = String(rawState || '').toUpperCase();
+    switch (st) {
+      case 'SEARCHING': return 'Searching for Bolt Motorbike...';
+      case 'DRIVER_ON_ROUTE_TO_CLIENT': return 'Rider En Route to Pickup Shop';
+      case 'ARRIVED_AT_CLIENT': return 'Rider Arrived at Pickup Shop';
+      case 'DRIVING_WITH_CLIENT': return 'Picked Up • En Route to Customer';
+      case 'COMPLETED':
+      case 'FINISHED': return 'Delivery Completed';
+      case 'CANCELLED': return 'Cancelled by Bolt';
+      case 'CLIENT_CANCELLED': return 'Cancelled';
+      case 'NO_DRIVER_FOUND': return 'No Motorbike Available';
+      case 'CLIENT_DID_NOT_SHOW': return 'Pickup No-Show';
+      case 'PAYMENT_BOOKING_FAILED': return 'Bolt Payment Failed';
+      default: return st || 'Live Bolt Delivery';
+    }
+  };
+
+  // Helper: 1-tap contact & Bolt tracking actions (normal GSM dialer, WhatsApp, SMS, Bolt Live Map)
+  const handleCallBoltRider = (phone) => {
+    const clean = String(phone || '').replace(/[\s\-()]/g, '').trim();
+    if (!clean) {
+      Alert.alert('Rider Phone Not Available Yet', 'Once a real Bolt motorbike rider accepts the job, their phone number will appear here.');
+      return;
+    }
+    Linking.openURL(`tel:${clean}`).catch(() => {
+      Alert.alert('Unable to Open Dialer', `Please dial the rider manually: ${clean}`);
+    });
+  };
+
+  const handleWhatsAppBoltRider = (phone, orderId) => {
+    const digits = String(phone || '').replace(/[^\d]/g, '');
+    if (!digits) {
+      Alert.alert('Rider Phone Not Available Yet', 'Wait for a Bolt motorbike rider to accept first.');
+      return;
+    }
+    const intl = digits.startsWith('0') && digits.length === 11 ? `234${digits.slice(1)}` : digits;
+    const msg = encodeURIComponent(`Hello! Regarding GETIT delivery order ${orderId}.`);
+    Linking.openURL(`https://wa.me/${intl}?text=${msg}`).catch(() => {
+      Alert.alert('WhatsApp Unavailable', `Rider phone: ${phone}`);
+    });
+  };
+
+  const handleSmsBoltRider = (phone, orderId) => {
+    const clean = String(phone || '').replace(/[\s\-()]/g, '').trim();
+    if (!clean) return;
+    const msg = encodeURIComponent(`Hello! Regarding GETIT delivery order ${orderId}.`);
+    Linking.openURL(`sms:${clean}?body=${msg}`).catch(() => {
+      Linking.openURL(`sms:${clean}`).catch(() => {});
+    });
+  };
+
+  const handleOpenBoltTrackingUrl = (url) => {
+    if (!url) return;
+    Linking.openURL(url).catch(() => {
+      Alert.alert('Unable to Open Map', url);
+    });
+  };
+
+  const handleCancelLiveBoltRide = async (ord) => {
+    const rideId = ord?.boltRideId || ord?.boltRider?.rideId;
+    if (!rideId) return;
+    const isSb = Boolean(ord?.boltIsSandbox || ord?.boltRider?.isSandbox);
+    const env = isSb ? 'sandbox' : 'production';
+    const sbUuid = ord?.boltRider?.sandboxUuid || undefined;
+
+    let feeNote = 'Checking cancellation fee...';
+    try {
+      const feeRes = await getBoltCancellationFee(rideId, { environment: env, sandboxUuid: sbUuid });
+      const amt = Number(feeRes?.amount || 0);
+      const curr = feeRes?.currency_code || 'NGN';
+      feeNote = amt > 0 ? `Current Bolt cancellation fee: ${curr} ${amt}.` : 'Current Bolt cancellation fee: Free (₦0).';
+    } catch {
+      feeNote = 'A Bolt cancellation fee may apply if the rider is already close to pickup.';
+    }
+
+    Alert.alert(
+      'Cancel Live Bolt Motorbike?',
+      `Order ${ord.id} (BOLT-${rideId})\n\n${feeNote}\n\nCancel this Bolt motorbike ride now?`,
+      [
+        { text: 'Keep Ride', style: 'cancel' },
+        {
+          text: 'Cancel Bolt Ride',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const res = await cancelBoltRide(rideId, 'cancelled_by_reseller', { environment: env, sandboxUuid: sbUuid });
+              if (!res?.success) {
+                Alert.alert('Could Not Cancel', res?.boltErrorCode || res?.data?.message || 'Ride may already be picked up or completed.');
+                return;
+              }
+              const cancelAlert = `⚠️ Bolt Motorbike ride BOLT-${rideId} was cancelled before pickup. Tap Retry Bolt to request a new rider.`;
+              const updatedRider = {
+                ...(ord.boltRider || {}),
+                boltState: 'CLIENT_CANCELLED',
+                isCancellable: false,
+                isTerminal: true,
+                isSearchingDriver: false,
+                journeyAlert: cancelAlert,
+              };
+              updateAndPersistOrders((prev) =>
+                prev.map((o) =>
+                  o.id === ord.id
+                    ? {
+                        ...o,
+                        boltStatus: 'CLIENT_CANCELLED',
+                        boltRider: updatedRider,
+                        courierSearching: false,
+                        journeyAlert: cancelAlert,
+                      }
+                    : o
+                )
+              );
+              broadcastLiveEvent('ORDER_UPDATE', {
+                orderId: ord.id,
+                boltStatus: 'CLIENT_CANCELLED',
+                boltRider: updatedRider,
+                courierSearching: false,
+                journeyAlert: cancelAlert,
+              });
+              updateDatabaseOrderStatus(ord.id, {
+                boltStatus: 'CLIENT_CANCELLED',
+                boltRider: updatedRider,
+                journeyAlert: cancelAlert,
+              }).catch(() => {});
+              Alert.alert('Bolt Ride Cancelled', `BOLT-${rideId} has been cancelled.`);
+            } catch (err) {
+              Alert.alert('Cancellation Error', err?.message || 'Failed to cancel Bolt ride.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // Live Autonomous Multi-Stop Courier Real-Time Route Glide (Simulator / Sandbox ONLY)
   useEffect(() => {
     const timer = setInterval(() => {
       setOrders((prev) => {
@@ -3846,7 +4023,8 @@ export default function App() {
             ord.status === 'Cancelled' ||
             ord.status === 'Delivered' ||
             !ord.boltRider ||
-            !ord.boltRider.name
+            !ord.boltRider.name ||
+            isLiveProductionBoltOrder(ord)
           ) {
             return ord;
           }
@@ -3868,6 +4046,199 @@ export default function App() {
       });
     }, 1500);
     return () => clearInterval(timer);
+  }, []);
+
+  // LIVE BOLT PRODUCTION POLLING ENGINE (Details every 10s, Live GPS every 4s)
+  useEffect(() => {
+    const boltTimer = setInterval(async () => {
+      if (boltPollBusyRef.current) return;
+      const list = Array.isArray(boltPollOrdersRef.current) ? boltPollOrdersRef.current : [];
+      const activeBoltOrders = list.filter((o) => {
+        if (!o || o.status === 'Cancelled' || o.status === 'Delivered') return false;
+        const prov = o.boltProvider || o.boltRider?.provider;
+        const rideId = o.boltRideId || o.boltRider?.rideId;
+        if (prov !== 'bolt-api' || !rideId) return false;
+        const st = String(o.boltRider?.boltState || o.boltStatus || '').toUpperCase();
+        if (BOLT_TERMINAL_STATES.has(st)) return false;
+        return true;
+      });
+
+      if (activeBoltOrders.length === 0) return;
+      boltPollBusyRef.current = true;
+      try {
+        const now = Date.now();
+        for (const ord of activeBoltOrders) {
+          const rideId = ord.boltRideId || ord.boltRider?.rideId;
+          const isSb = Boolean(ord.boltIsSandbox || ord.boltRider?.isSandbox);
+          const env = isSb ? 'sandbox' : 'production';
+          const sbUuid = ord.boltRider?.sandboxUuid || undefined;
+          const shopName = ord.stops?.[0]?.storeName || ord.storeName || 'the pickup shop';
+
+          let patch = null;
+          let updatedRider = { ...(ord.boltRider || {}) };
+
+          // 1. Poll /rides/details at most once every 10s (Bolt rate limit)
+          const lastDetailsAt = lastBoltDetailsPollRef.current[rideId] || 0;
+          if (now - lastDetailsAt >= 10000) {
+            lastBoltDetailsPollRef.current[rideId] = now;
+            try {
+              const info = await pollBoltRideDetails(rideId, {
+                environment: env,
+                sandboxUuid: sbUuid,
+                vehicleOptionName: updatedRider.vehicleOptionName || 'Send Motorbike',
+                isSandbox: isSb,
+              });
+
+              const bState = info.boltState;
+              const prevState = String(updatedRider.boltState || '').toUpperCase();
+              const prevPhone = updatedRider.phone || null;
+              const prevName = updatedRider.name || null;
+
+              updatedRider = {
+                ...updatedRider,
+                ...info.rider,
+                provider: 'bolt-api',
+                isSandbox: info.isSandbox,
+                sandboxUuid: info.sandboxUuid || sbUuid || null,
+                rideId,
+                trackingCode: `BOLT-${rideId}`,
+                trackingUrl: info.trackingUrl || updatedRider.trackingUrl || null,
+                boltState: bState,
+                hasRealDriver: info.hasRealDriver,
+                isSearchingDriver: info.isSearchingDriver,
+                isCancellable: info.isCancellable,
+                isTerminal: info.isTerminal,
+              };
+
+              let nextStatus = ord.status;
+              let nextBoltStatus = ord.boltStatus;
+              let nextAlert = ord.journeyAlert;
+              let nextSearching = ord.courierSearching;
+              let nextArrivedOutside = Boolean(ord.courierArrivedOutside);
+              let nextStops = ord.stops;
+              let nextEta = info.etaMinutes ? `${info.etaMinutes} mins (Bolt Live)` : ord.eta;
+
+              if (bState === 'SEARCHING') {
+                nextStatus = 'Looking for Courier';
+                nextBoltStatus = 'SEARCHING';
+                nextSearching = true;
+                nextAlert = `🔍 Searching for a nearby Bolt Motorbike rider for ${shopName} (BOLT-${rideId})...`;
+              } else if (bState === 'DRIVER_ON_ROUTE_TO_CLIENT') {
+                nextStatus = 'On the Way';
+                nextBoltStatus = 'HEADING_TO_STORE';
+                nextSearching = false;
+                nextAlert = `🏍️ Bolt Motorbike Rider ${updatedRider.name}${updatedRider.plate ? ` (${updatedRider.plate})` : ''} accepted & is heading to ${shopName}!`;
+                if (prevState !== 'DRIVER_ON_ROUTE_TO_CLIENT' && info.hasRealDriver) {
+                  notifyCourierDispatched({ id: ord.id, storeName: shopName }, updatedRider.name);
+                }
+              } else if (bState === 'ARRIVED_AT_CLIENT') {
+                nextStatus = 'On the Way';
+                nextBoltStatus = 'AT_STORE';
+                nextSearching = false;
+                nextAlert = `📦 Bolt Rider ${updatedRider.name} has arrived at ${shopName} for pickup!`;
+              } else if (bState === 'DRIVING_WITH_CLIENT') {
+                nextStatus = 'On the Way';
+                nextBoltStatus = 'IN_TRANSIT';
+                nextSearching = false;
+                nextAlert = `🚀 Bolt Rider ${updatedRider.name} picked up from ${shopName} and is riding to you!`;
+                if (Array.isArray(ord.stops) && ord.stops.length > 0) {
+                  nextStops = ord.stops.map((st, idx) =>
+                    idx === 0 ? { ...st, pickupStatus: 'picked_up', status: 'Completed' } : st
+                  );
+                }
+              } else if (bState === 'COMPLETED' || bState === 'FINISHED') {
+                nextStatus = 'On the Way';
+                nextBoltStatus = 'ARRIVED';
+                nextSearching = false;
+                nextArrivedOutside = true;
+                nextEta = 'Arrived';
+                nextAlert = `✅ Bolt Rider ${updatedRider.name} has completed delivery! Please confirm receipt.`;
+                if (Array.isArray(ord.stops) && ord.stops.length > 0) {
+                  nextStops = ord.stops.map((st) => ({ ...st, pickupStatus: 'picked_up', status: 'Completed' }));
+                }
+                // Fetch final Bolt Naira receipt in background
+                getBoltRideReceipt(rideId, { environment: env, sandboxUuid: sbUuid })
+                  .then((rcpt) => {
+                    if (rcpt?.success) {
+                      updateAndPersistOrders((p) =>
+                        p.map((x) => (x.id === ord.id ? { ...x, boltReceipt: rcpt } : x))
+                      );
+                    }
+                  })
+                  .catch(() => {});
+              } else if (BOLT_TERMINAL_STATES.has(bState)) {
+                nextBoltStatus = bState;
+                nextSearching = false;
+                nextAlert = `⚠️ Bolt delivery update (${formatBoltStateLabel(bState)}). Tap Retry Bolt Motorbike to dispatch another rider.`;
+              }
+
+              const stateChanged =
+                bState !== prevState ||
+                updatedRider.phone !== prevPhone ||
+                updatedRider.name !== prevName ||
+                updatedRider.trackingUrl !== ord.boltTrackingUrl ||
+                nextEta !== ord.eta;
+
+              if (stateChanged) {
+                updatedRider.journeyAlert = nextAlert;
+                patch = {
+                  status: nextStatus,
+                  boltStatus: nextBoltStatus,
+                  boltRider: updatedRider,
+                  boltRideId: rideId,
+                  boltProvider: 'bolt-api',
+                  boltIsSandbox: info.isSandbox,
+                  boltTrackingCode: `BOLT-${rideId}`,
+                  boltTrackingUrl: updatedRider.trackingUrl,
+                  courierSearching: nextSearching,
+                  courierArrivedOutside: nextArrivedOutside,
+                  stops: nextStops,
+                  eta: nextEta,
+                  journeyAlert: nextAlert,
+                };
+              }
+            } catch (detErr) {
+              console.warn(`[Bolt Poll Details #${rideId}]`, detErr?.message || detErr);
+            }
+          }
+
+          // 2. Poll live GPS /rides/location every ~4s when rider is assigned and active
+          const currentState = String(
+            patch?.boltRider?.boltState || updatedRider.boltState || ord.boltStatus || ''
+          ).toUpperCase();
+          const hasDriverNow = Boolean(patch?.boltRider?.hasRealDriver ?? updatedRider.hasRealDriver);
+          if (hasDriverNow && !BOLT_TERMINAL_STATES.has(currentState) && !isSb) {
+            try {
+              const loc = await getBoltRideLocation(rideId, { environment: env, sandboxUuid: sbUuid });
+              if (loc?.success && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)) {
+                const prevLat = Number(ord.boltCoords?.latitude || 0);
+                const prevLng = Number(ord.boltCoords?.longitude || 0);
+                const moved =
+                  Math.abs(loc.latitude - prevLat) > 0.00003 ||
+                  Math.abs(loc.longitude - prevLng) > 0.00003;
+                if (moved || !ord.boltCoords) {
+                  patch = {
+                    ...(patch || {}),
+                    boltCoords: { latitude: loc.latitude, longitude: loc.longitude },
+                  };
+                }
+              }
+            } catch {}
+          }
+
+          if (patch) {
+            updateAndPersistOrders((prev) =>
+              prev.map((o) => (o.id === ord.id ? { ...o, ...patch } : o))
+            );
+            broadcastLiveEvent('ORDER_UPDATE', { orderId: ord.id, ...patch });
+            updateDatabaseOrderStatus(ord.id, patch).catch(() => {});
+          }
+        }
+      } finally {
+        boltPollBusyRef.current = false;
+      }
+    }, 4000);
+    return () => clearInterval(boltTimer);
   }, []);
 
   // Auto-sync freshest cloud orders whenever the user switches to Orders tab
@@ -5357,7 +5728,14 @@ export default function App() {
                 deliveryFee: payload.deliveryFee !== undefined ? payload.deliveryFee : o.deliveryFee,
                 status: payload.status || o.status,
                 boltStatus: payload.boltStatus || o.boltStatus,
-                boltRider: payload.boltRider !== undefined ? payload.boltRider : (o.boltRider || (payload.status === 'On the Way' || o.status === 'On the Way' ? { id: 'bolt-rider-01', name: 'Musa Ibrahim', phone: '+234 803 294 1194', rating: '4.95', trips: 1420, vehicle: 'Bajaj Boxer 150 (Red)', plate: 'ABJ-492-KW', avatar: '🛵' } : null)),
+                boltRider: payload.boltRider !== undefined ? payload.boltRider : o.boltRider,
+                boltRideId: payload.boltRideId !== undefined ? payload.boltRideId : (payload.boltRider?.rideId || o.boltRideId),
+                boltProvider: payload.boltProvider !== undefined ? payload.boltProvider : (payload.boltRider?.provider || o.boltProvider),
+                boltIsSandbox: payload.boltIsSandbox !== undefined ? Boolean(payload.boltIsSandbox) : (payload.boltRider?.isSandbox !== undefined ? Boolean(payload.boltRider.isSandbox) : o.boltIsSandbox),
+                boltTrackingCode: payload.boltTrackingCode !== undefined ? payload.boltTrackingCode : (payload.boltRider?.trackingCode || o.boltTrackingCode),
+                boltTrackingUrl: payload.boltTrackingUrl !== undefined ? payload.boltTrackingUrl : (payload.boltRider?.trackingUrl || o.boltTrackingUrl),
+                boltError: payload.boltError !== undefined ? payload.boltError : o.boltError,
+                boltReceipt: payload.boltReceipt !== undefined ? payload.boltReceipt : o.boltReceipt,
                 stops: (payload.stops && Array.isArray(payload.stops) && payload.stops.length > 0) ? payload.stops : o.stops,
                 isMultiStore: payload.isMultiStore !== undefined ? payload.isMultiStore : (payload.stops && payload.stops.length > 1 ? true : (payload.stops && payload.stops.length === 1 ? false : o.isMultiStore)),
                 currentStopIndex: (() => {
@@ -10573,6 +10951,190 @@ Support: help@getit.ng | Abuja, Nigeria`;
     }
   };
 
+  // Component-level Live Bolt Motorbike Dispatch (callable from Merchant dispatch & Buyer/Merchant Retry)
+  const dispatchLiveBoltForOrder = async (ordObj, stopsForBolt, primaryStopName) => {
+    const firstStop = (stopsForBolt && stopsForBolt[0]) || ordObj?.storeLocation || { latitude: 9.0765, longitude: 7.4820 };
+    const firstStopName = firstStop?.storeName || primaryStopName || ordObj?.storeName || 'Pickup Shop';
+    const matchingStoreObj =
+      storesList.find(
+        (s) =>
+          String(s.id) === String(firstStop?.storeId || ordObj?.storeId) ||
+          (s.name && firstStopName && s.name.toLowerCase() === firstStopName.toLowerCase())
+      ) || currentMerchantStore;
+    const shopPhone = firstStop?.storePhone || matchingStoreObj?.phone || matchingStoreObj?.ownerPhone || '';
+    const cfg = await getBoltConfig().catch(() => ({ environment: 'production', isLiveActive: true }));
+    const isProd = cfg?.environment === 'production';
+
+    const searchingAlert = `🔍 Requesting live Bolt Send Motorbike to ${firstStopName}...`;
+    const searchingRider = {
+      id: `bolt-requesting-${ordObj.id}`,
+      name: 'Requesting Bolt Motorbike...',
+      phone: null,
+      vehicle: 'Send Motorbike',
+      plate: null,
+      avatar: '🏍️',
+      provider: 'bolt-api',
+      isSandbox: !isProd,
+      boltState: 'SEARCHING',
+      isSearchingDriver: true,
+      stops: stopsForBolt,
+    };
+    updateAndPersistOrders((prev) =>
+      prev.map((o) =>
+        o.id === ordObj.id
+          ? {
+              ...o,
+              status: 'Looking for Courier',
+              boltStatus: 'SEARCHING',
+              boltProvider: 'bolt-api',
+              boltIsSandbox: !isProd,
+              boltError: null,
+              boltRider: searchingRider,
+              courierSearching: true,
+              journeyAlert: searchingAlert,
+            }
+          : o
+      )
+    );
+    broadcastLiveEvent('ORDER_UPDATE', {
+      orderId: ordObj.id,
+      status: 'Looking for Courier',
+      boltStatus: 'SEARCHING',
+      boltProvider: 'bolt-api',
+      boltIsSandbox: !isProd,
+      boltError: null,
+      boltRider: searchingRider,
+      courierSearching: true,
+      journeyAlert: searchingAlert,
+    });
+
+    const boltRes = await requestBoltDelivery({
+      orderId: ordObj.id,
+      stops: stopsForBolt,
+      storeLocation: firstStop,
+      deliveryLocation: ordObj?.deliveryLocation || pinnedLocation,
+      customerName: ordObj?.customerName || 'GETIT Customer',
+      customerPhone: ordObj?.customerPhone || '+2348032941194',
+      shopName: firstStopName,
+      shopPhone,
+      deliveryNote: ordObj?.riderDeliveryNote || riderDeliveryNote || '',
+      deliveryMode: 'motorbike_first',
+    });
+
+    if (!boltRes || !boltRes.success) {
+      const errMsg = boltRes?.error || 'Could not dispatch a live Bolt Motorbike right now.';
+      const errRider = {
+        id: `bolt-error-${ordObj.id}`,
+        name: 'Bolt Dispatch Failed',
+        phone: null,
+        vehicle: 'Send Motorbike',
+        plate: null,
+        avatar: '⚠️',
+        provider: 'bolt-api-error',
+        isSandbox: false,
+        boltState: 'DISPATCH_ERROR',
+        error: errMsg,
+        stops: stopsForBolt,
+      };
+      const errAlert = `⚠️ Bolt Motorbike dispatch failed: ${errMsg}`;
+      updateAndPersistOrders((prev) =>
+        prev.map((o) =>
+          o.id === ordObj.id
+            ? {
+                ...o,
+                status: 'Looking for Courier',
+                boltStatus: 'DISPATCH_ERROR',
+                boltProvider: 'bolt-api-error',
+                boltIsSandbox: false,
+                boltError: errMsg,
+                boltRider: errRider,
+                courierSearching: false,
+                journeyAlert: errAlert,
+              }
+            : o
+        )
+      );
+      broadcastLiveEvent('ORDER_UPDATE', {
+        orderId: ordObj.id,
+        status: 'Looking for Courier',
+        boltStatus: 'DISPATCH_ERROR',
+        boltProvider: 'bolt-api-error',
+        boltIsSandbox: false,
+        boltError: errMsg,
+        boltRider: errRider,
+        courierSearching: false,
+        journeyAlert: errAlert,
+      });
+      updateDatabaseOrderStatus(ordObj.id, {
+        boltStatus: 'DISPATCH_ERROR',
+        boltRider: errRider,
+        journeyAlert: errAlert,
+      }).catch(() => {});
+      Alert.alert('Bolt Motorbike Unavailable', `${errMsg}\n\nYou can tap "Retry Bolt Motorbike" on the order card to try again.`);
+      return;
+    }
+
+    const bState = String(boltRes.boltState || (boltRes.hasRealDriver ? 'DRIVER_ON_ROUTE_TO_CLIENT' : 'SEARCHING')).toUpperCase();
+    const isDriverReady = Boolean(boltRes.hasRealDriver && bState !== 'SEARCHING');
+    const liveAlert = isDriverReady
+      ? `🏍️ Bolt ${boltRes.isSandbox ? 'Sandbox ' : ''}Motorbike ${boltRes.rider.name}${boltRes.rider.plate ? ` (${boltRes.rider.plate})` : ''} heading to ${firstStopName}!`
+      : `🔍 Live Bolt Motorbike booked (${boltRes.trackingCode}${boltRes.estimatedPrice ? ` • ${boltRes.estimatedPrice}` : ''}) — waiting for nearby Abuja rider to accept...`;
+
+    const liveRiderPayload = {
+      ...boltRes.rider,
+      provider: boltRes.provider || 'bolt-api',
+      isSandbox: Boolean(boltRes.isSandbox),
+      sandboxUuid: boltRes.sandboxUuid || null,
+      rideId: boltRes.rideId || null,
+      trackingCode: boltRes.trackingCode || null,
+      trackingUrl: boltRes.trackingUrl || null,
+      boltState: bState,
+      hasRealDriver: Boolean(boltRes.hasRealDriver),
+      isSearchingDriver: Boolean(boltRes.isSearchingDriver),
+      isCancellable: boltRes.isCancellable !== undefined ? Boolean(boltRes.isCancellable) : true,
+      isTerminal: Boolean(boltRes.isTerminal),
+      vehicleOptionName: boltRes.vehicleOptionName || 'Send Motorbike',
+      estimatedPrice: boltRes.estimatedPrice || null,
+      stops: stopsForBolt,
+      journeyAlert: liveAlert,
+    };
+
+    const dispatchPatch = {
+      status: isDriverReady ? 'On the Way' : 'Looking for Courier',
+      boltStatus: isDriverReady ? 'HEADING_TO_STORE' : 'SEARCHING',
+      boltRider: liveRiderPayload,
+      boltCoords: boltRes.currentLocation || { latitude: Number(firstStop.latitude) || 9.0765, longitude: Number(firstStop.longitude) || 7.4820 },
+      boltTrackingCode: boltRes.trackingCode,
+      boltTrackingUrl: boltRes.trackingUrl || null,
+      boltRideId: boltRes.rideId || null,
+      boltProvider: boltRes.provider || 'bolt-api',
+      boltIsSandbox: Boolean(boltRes.isSandbox),
+      boltError: null,
+      stops: stopsForBolt,
+      courierSearching: !isDriverReady,
+      courierArrivedOutside: false,
+      hasNotifiedArrived: false,
+      eta: boltRes.etaMinutes ? `${boltRes.etaMinutes} mins (Bolt Live)` : 'Searching Bolt Motorbike...',
+      legStartedAt: Date.now(),
+      roadPointIndex: 0,
+      currentStopIndex: 0,
+      journeyAlert: liveAlert,
+    };
+
+    if (boltRes.rideId && lastBoltDetailsPollRef.current) {
+      lastBoltDetailsPollRef.current[boltRes.rideId] = Date.now() - 6000;
+    }
+
+    updateAndPersistOrders((prev) =>
+      prev.map((o) => (o.id === ordObj.id ? { ...o, ...dispatchPatch } : o))
+    );
+    broadcastLiveEvent('ORDER_UPDATE', { orderId: ordObj.id, ...dispatchPatch });
+    if (isDriverReady) {
+      notifyCourierDispatched({ id: ordObj.id, storeName: firstStopName }, liveRiderPayload.name);
+    }
+    updateDatabaseOrderStatus(ordObj.id, dispatchPatch).catch(() => {});
+  };
+
   const dispatchBoltCourier = (orderId) => {
     readyMerchantOrder(orderId);
   };
@@ -10682,152 +11244,25 @@ Support: help@getit.ng | Abuja, Nigeria`;
       courierSearching: shouldDispatch,
     });
 
-    // Courier Dispatch Sequence: Look for available courier, match, and notify!
+    // Courier Dispatch Sequence: Dispatch live Bolt Send Motorbike!
     if (shouldDispatch) {
-      setTimeout(() => {
-        const assignedRider = {
-          id: 'bolt-rider-01',
-          name: 'Musa Ibrahim',
-          phone: '+234 803 294 1194',
-          rating: '4.95',
-          trips: 1420,
-          vehicle: 'Bajaj Boxer 150 (Red)',
-          plate: 'ABJ-492-KW',
-          avatar: '🛵',
-        };
-
-        const firstStop = (updatedStopsList && updatedStopsList[0]) || { latitude: 9.124943, longitude: 7.439559 };
-        const riderStartCoords = targetOrder?.riderOrigin || {
-          latitude: (Number(firstStop.latitude) || 9.124943) - 0.0072,
-          longitude: (Number(firstStop.longitude) || 7.439559) - 0.0065,
-        };
-
-        const firstStopName = firstStop?.storeName || storeReadyName;
-        const dispatchedAlert = `🚴 Courier ${assignedRider.name} matched! En route to ${firstStopName} for pickup.`;
-        const dispatchNow = Date.now();
-
-        let latestStopsForBroadcast = updatedStopsList;
-
-        updateAndPersistOrders((prev) =>
-          prev.map((o) => {
-            if (o.id === orderId) {
-              const mergedStops = (Array.isArray(o.stops) && o.stops.length > 0) ? o.stops : updatedStopsList;
-              latestStopsForBroadcast = mergedStops;
-              const startCoord = (o.roadLegs && o.roadLegs[0] && o.roadLegs[0][0]) || riderStartCoords;
-              return {
-                ...o,
-                status: 'On the Way',
-                boltStatus: 'HEADING_TO_STORE',
-                boltRider: assignedRider,
-                boltCoords: startCoord,
-                riderOrigin: riderStartCoords,
-                stops: mergedStops,
-                journeyAlert: dispatchedAlert,
-                courierSearching: false,
-                courierArrivedOutside: false,
-                hasNotifiedArrived: false,
-                eta: `12-15 mins (Heading to ${firstStopName})`,
-                legStartedAt: dispatchNow,
-                roadPointIndex: 0,
-                currentStopIndex: 0,
-              };
-            }
-            return o;
-          })
-        );
-
-        const dispatchPayload = {
-          status: 'On the Way',
-          boltStatus: 'HEADING_TO_STORE',
-          boltRider: assignedRider,
-          boltCoords: (targetOrder?.roadLegs && targetOrder.roadLegs[0] && targetOrder.roadLegs[0][0]) || riderStartCoords,
-          riderOrigin: riderStartCoords,
-          stops: latestStopsForBroadcast,
-          journeyAlert: dispatchedAlert,
-          courierSearching: false,
-          courierArrivedOutside: false,
-          hasNotifiedArrived: false,
-          eta: `12-15 mins (Heading to ${firstStopName})`,
-          legStartedAt: dispatchNow,
-          roadPointIndex: 0,
-          currentStopIndex: 0,
-        };
-
-        // Immediate sub-50ms peer-to-peer broadcast so buyer screen sees rider dispatched instantly
-        broadcastLiveEvent('ORDER_UPDATE', {
-          orderId,
-          ...dispatchPayload,
-        });
-
-        notifyCourierDispatched({ id: orderId, storeName: firstStopName }, assignedRider.name);
-
-        updateDatabaseOrderStatus(orderId, dispatchPayload).catch(() => { });
-
-        // Asynchronously request Bolt Ride Booker fleet dispatch in background
-        requestBoltDelivery({
-          orderId: orderId,
-          stops: latestStopsForBroadcast,
-          storeLocation: firstStop,
-          deliveryLocation: targetOrder?.deliveryLocation,
-          customerName: targetOrder?.customerName || 'Valued Customer',
-          customerPhone: targetOrder?.customerPhone || '+2348032941194',
-        }).then((boltRes) => {
-          if (boltRes && boltRes.rider) {
-            console.log(`[Bolt Ride Booker] Dispatch confirmed (${boltRes.provider}) for ${orderId} with rider:`, boltRes.rider.name);
-            const liveRiderPayload = {
-              ...assignedRider,
-              ...boltRes.rider,
-              provider: boltRes.provider || 'bolt-api',
-              isSandbox: Boolean(boltRes.isSandbox),
-              rideId: boltRes.rideId || null,
-              trackingCode: boltRes.trackingCode || null,
-              trackingUrl: boltRes.trackingUrl || null,
-              stops: latestStopsForBroadcast,
-              journeyAlert:
-                boltRes.provider === 'bolt-api'
-                  ? `🟢 Bolt ${boltRes.isSandbox ? 'Sandbox ' : ''}Rider ${boltRes.rider.name} (${boltRes.trackingCode || 'BOLT'}) dispatched to ${firstStopName}`
-                  : dispatchedAlert,
-              eta: boltRes.etaMinutes ? `${boltRes.etaMinutes} mins (Bolt API)` : dispatchPayload.eta,
-            };
-
-            updateAndPersistOrders((prev) =>
-              prev.map((o) =>
-                o.id === orderId
-                  ? {
-                      ...o,
-                      boltRider: liveRiderPayload,
-                      boltTrackingCode: boltRes.trackingCode,
-                      boltTrackingUrl: boltRes.trackingUrl,
-                      boltRideId: boltRes.rideId,
-                      boltProvider: boltRes.provider,
-                      boltIsSandbox: Boolean(boltRes.isSandbox),
-                      journeyAlert: liveRiderPayload.journeyAlert,
-                    }
-                  : o
-              )
-            );
-
-            // Broadcast live Bolt rider update to Buyer screen immediately
-            broadcastLiveEvent('ORDER_UPDATE', {
-              orderId,
-              boltRider: liveRiderPayload,
-              boltTrackingCode: boltRes.trackingCode,
-              boltRideId: boltRes.rideId,
-              boltProvider: boltRes.provider,
-              boltIsSandbox: Boolean(boltRes.isSandbox),
-              journeyAlert: liveRiderPayload.journeyAlert,
-            });
-
-            // Persist cleanly into existing `bolt_rider` JSONB column in Supabase
-            updateDatabaseOrderStatus(orderId, {
-              boltRider: liveRiderPayload,
-              journeyAlert: liveRiderPayload.journeyAlert,
-            }).catch(() => {});
-          }
-        }).catch((err) => {
-          console.warn('[Bolt Ride Booker] Background dispatch error:', err);
-        });
-      }, 3500);
+      const latestStopsForDispatch =
+        updatedStopsList.length > 0
+          ? updatedStopsList
+          : Array.isArray(targetOrder?.stops) && targetOrder.stops.length > 0
+            ? targetOrder.stops
+            : [
+                {
+                  storeId: currentMerchantStore?.id || targetOrder?.storeId,
+                  storeName: storeReadyName,
+                  storePhone: currentMerchantStore?.phone || '',
+                  latitude: Number(currentMerchantStore?.latitude || targetOrder?.storeLocation?.latitude || 9.0765),
+                  longitude: Number(currentMerchantStore?.longitude || targetOrder?.storeLocation?.longitude || 7.4820),
+                },
+              ];
+      dispatchLiveBoltForOrder(targetOrder || { id: orderId, storeName: storeReadyName }, latestStopsForDispatch, storeReadyName).catch((err) => {
+        console.warn('[Bolt Ride Booker] Dispatch error:', err);
+      });
     }
   };
 
@@ -20442,14 +20877,17 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                     Math.max(0, activeRoadPts.length - 1)
                                   );
 
-                                  const riderOnBlueLine = ((ord.courierArrivedOutside && allStopsPickedUp) || ord.status === 'Delivered')
-                                    ? (ord.snappedDeliveryLocation || targetHomeCoord)
-                                    : (activeRoadPts[pointIdx] || ord.boltCoords || riderStart);
+                                  const isRealLiveBolt = isLiveProductionBoltOrder(ord);
+                                  const riderOnBlueLine = isRealLiveBolt && ord.boltCoords?.latitude && ord.boltCoords?.longitude
+                                    ? { latitude: Number(ord.boltCoords.latitude), longitude: Number(ord.boltCoords.longitude) }
+                                    : ((ord.courierArrivedOutside && allStopsPickedUp) || ord.status === 'Delivered')
+                                      ? (ord.snappedDeliveryLocation || targetHomeCoord)
+                                      : (activeRoadPts[pointIdx] || ord.boltCoords || riderStart);
 
-                                  return Boolean(ord.status === 'On the Way' || (ord.courierArrivedOutside && allStopsPickedUp)) ? (
+                                  return Boolean(ord.status === 'On the Way' || (isRealLiveBolt && ord.boltRider?.hasRealDriver) || (ord.courierArrivedOutside && allStopsPickedUp)) ? (
                                     <Marker
                                       coordinate={riderOnBlueLine}
-                                      title={`🛵 ${ord.boltRider?.name || 'Musa Ibrahim'} (Courier)`}
+                                      title={`🏍️ ${ord.boltRider?.name || 'Bolt Rider'} (${isRealLiveBolt ? 'Bolt Live' : 'Courier'})`}
                                       description={ord.journeyAlert || 'Live courier tracking'}
                                       anchor={{ x: 0.5, y: 0.72 }}
                                     >
@@ -20458,7 +20896,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                         <View style={styles.googleMapsRiderBadge}>
                                           <View style={styles.googleMapsLiveBeaconDot} />
                                           <Text style={styles.googleMapsRiderBadgeName}>
-                                            {(ord.boltRider?.name || 'Musa Ibrahim').split(' ')[0] || 'Musa'}
+                                            {(ord.boltRider?.name || 'Bolt').split(' ')[0] || 'Bolt'}
                                           </Text>
                                         </View>
 
@@ -20466,7 +20904,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                         <View style={styles.googleMapsMotorbikePuckWrap}>
                                           <View style={styles.googleMapsMotorbikePulseRing} />
                                           <View style={styles.googleMapsMotorbikeCorePuck}>
-                                            <Text style={{ fontSize: 16 }}>🛵</Text>
+                                            <Text style={{ fontSize: 16 }}>🏍️</Text>
                                           </View>
                                         </View>
                                       </View>
@@ -20479,52 +20917,132 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         </View>
                       )}
 
-                      {/* Live Bolt API Connection & Rider Status Strip */}
-                      {ord.boltRider?.name && ord.status !== 'Cancelled' && (
-                        <View
-                          style={{
-                            marginTop: 8,
-                            marginBottom: 4,
-                            paddingHorizontal: 10,
-                            paddingVertical: 8,
-                            borderRadius: 10,
-                            backgroundColor: ord.boltRider?.provider === 'bolt-api' ? '#ECFDF5' : '#FFFBEB',
-                            borderWidth: 1,
-                            borderColor: ord.boltRider?.provider === 'bolt-api' ? '#6EE7B7' : '#FDE68A',
-                            flexDirection: 'row',
-                            flexWrap: 'wrap',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 6,
-                          }}
-                        >
-                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1, minWidth: 160 }}>
-                            <View
-                              style={{
-                                paddingHorizontal: 7,
-                                paddingVertical: 2,
-                                borderRadius: 6,
-                                backgroundColor: ord.boltRider?.provider === 'bolt-api' ? '#059669' : '#D97706',
-                              }}
-                            >
-                              <Text style={{ color: '#FFFFFF', fontSize: 9.5, fontWeight: '900' }}>
-                                {ord.boltRider?.provider === 'bolt-api'
-                                  ? (ord.boltRider?.isSandbox ? '🟢 BOLT SANDBOX LIVE' : '🟢 BOLT LIVE')
-                                  : '🟡 SIMULATED FLEET'}
-                              </Text>
+                      {/* Live Bolt Motorbike Status Strip + Call / WhatsApp / SMS / Map / Cancel / Retry */}
+                      {(ord.boltRider?.name || ord.boltProvider === 'bolt-api' || ord.boltProvider === 'bolt-api-error') && ord.status !== 'Cancelled' && (() => {
+                        const bProv = ord.boltProvider || ord.boltRider?.provider;
+                        const isBoltApi = bProv === 'bolt-api';
+                        const isBoltErr = bProv === 'bolt-api-error';
+                        const bState = String(ord.boltRider?.boltState || ord.boltStatus || '').toUpperCase();
+                        const isSearching = isBoltApi && (bState === 'SEARCHING' || ord.boltRider?.isSearchingDriver || !ord.boltRider?.hasRealDriver);
+                        const riderPhone = ord.boltRider?.phone || null;
+                        const trackingUrl = ord.boltTrackingUrl || ord.boltRider?.trackingUrl || null;
+                        const canCancel = isBoltApi && Boolean(ord.boltRideId || ord.boltRider?.rideId) && BOLT_CANCELLABLE_STATES.has(bState);
+                        const canRetry = isBoltErr || (isBoltApi && ['CANCELLED', 'CLIENT_CANCELLED', 'NO_DRIVER_FOUND', 'PAYMENT_BOOKING_FAILED', 'CLIENT_DID_NOT_SHOW'].includes(bState));
+
+                        return (
+                          <View
+                            style={{
+                              marginTop: 8,
+                              marginBottom: 4,
+                              paddingHorizontal: 10,
+                              paddingVertical: 9,
+                              borderRadius: 10,
+                              backgroundColor: isBoltErr ? '#FEF2F2' : isBoltApi ? '#ECFDF5' : '#FFFBEB',
+                              borderWidth: 1,
+                              borderColor: isBoltErr ? '#FCA5A5' : isBoltApi ? '#6EE7B7' : '#FDE68A',
+                              gap: 7,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1, minWidth: 160 }}>
+                                <View
+                                  style={{
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 2,
+                                    borderRadius: 6,
+                                    backgroundColor: isBoltErr ? '#DC2626' : isSearching ? '#2563EB' : isBoltApi ? '#059669' : '#D97706',
+                                  }}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 9.5, fontWeight: '900' }}>
+                                    {isBoltErr
+                                      ? '⚠️ BOLT DISPATCH ERROR'
+                                      : isBoltApi
+                                        ? (ord.boltRider?.isSandbox ? '🟢 BOLT SANDBOX' : isSearching ? '🔍 BOLT LIVE • SEARCHING' : '🟢 BOLT LIVE • MOTORBIKE')
+                                        : '🟡 SIMULATED FLEET'}
+                                  </Text>
+                                </View>
+                                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F172A', flexShrink: 1 }}>
+                                  🏍️ {ord.boltRider?.name || 'Bolt Motorbike'}
+                                  {ord.boltRider?.plate ? ` • ${ord.boltRider.plate}` : ''}
+                                </Text>
+                              </View>
+                              {(ord.boltTrackingCode || ord.boltRider?.trackingCode) ? (
+                                <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#047857' }}>
+                                  {ord.boltTrackingCode || ord.boltRider?.trackingCode}
+                                  {ord.boltRider?.estimatedPrice ? ` • ${ord.boltRider.estimatedPrice}` : ''}
+                                </Text>
+                              ) : null}
                             </View>
-                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F172A', flexShrink: 1 }}>
-                              🛵 {ord.boltRider.name}
-                              {ord.boltRider.plate ? ` • ${ord.boltRider.plate}` : ''}
-                            </Text>
+
+                            {isBoltApi && (
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#065F46' }}>
+                                Status: {formatBoltStateLabel(bState)}
+                                {ord.boltRider?.vehicle ? ` • ${ord.boltRider.vehicle}` : ''}
+                              </Text>
+                            )}
+                            {isBoltErr && (ord.boltError || ord.boltRider?.error) ? (
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#991B1B' }}>
+                                {ord.boltError || ord.boltRider?.error}
+                              </Text>
+                            ) : null}
+
+                            {/* Live Action Row: Call / WhatsApp / SMS / Bolt Live Map / Cancel / Retry */}
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                              {riderPhone ? (
+                                <>
+                                  <TouchableOpacity
+                                    onPress={() => handleCallBoltRider(riderPhone)}
+                                    style={{ backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                  >
+                                    <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>📞 Call Rider</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    onPress={() => handleWhatsAppBoltRider(riderPhone, ord.id)}
+                                    style={{ backgroundColor: '#16A34A', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                  >
+                                    <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>💬 WhatsApp</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    onPress={() => handleSmsBoltRider(riderPhone, ord.id)}
+                                    style={{ backgroundColor: '#0284C7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                  >
+                                    <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>✉️ SMS</Text>
+                                  </TouchableOpacity>
+                                </>
+                              ) : null}
+                              {trackingUrl ? (
+                                <TouchableOpacity
+                                  onPress={() => handleOpenBoltTrackingUrl(trackingUrl)}
+                                  style={{ backgroundColor: '#0F172A', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>🗺️ Bolt Live Map</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              {canCancel ? (
+                                <TouchableOpacity
+                                  onPress={() => handleCancelLiveBoltRide(ord)}
+                                  style={{ backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                >
+                                  <Text style={{ color: '#B91C1C', fontSize: 11, fontWeight: '800' }}>❌ Cancel Bolt</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              {canRetry ? (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    const retryStops = Array.isArray(ord.stops) && ord.stops.length > 0 ? ord.stops : [ord.storeLocation].filter(Boolean);
+                                    dispatchLiveBoltForOrder(ord, retryStops, ord.storeName).catch((err) => {
+                                      console.warn('[Bolt Retry Error]', err);
+                                    });
+                                  }}
+                                  style={{ backgroundColor: '#7C3AED', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>🔄 Retry Bolt Motorbike</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                            </View>
                           </View>
-                          {ord.boltRider?.trackingCode ? (
-                            <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#047857' }}>
-                              {ord.boltRider.trackingCode}
-                            </Text>
-                          ) : null}
-                        </View>
-                      )}
+                        );
+                      })()}
 
                       {/* Order Footer Row */}
                       <View style={styles.orderFooterRow}>
@@ -23904,29 +24422,92 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 </View>
                               )}
 
-                              {isReady && (
-                                <View style={{ width: '100%' }}>
-                                  {/* 🚴 Zero-Map Straight Line Courier Tracker */}
-                                  <MerchantStraightLineTracker
-                                    order={ord}
-                                    currentStore={currentMerchantStore}
-                                  />
+                              {isReady && (() => {
+                                const mProv = ord.boltProvider || ord.boltRider?.provider;
+                                const mState = String(ord.boltRider?.boltState || ord.boltStatus || '').toUpperCase();
+                                const mRiderPhone = ord.boltRider?.phone || null;
+                                const mTrackingUrl = ord.boltTrackingUrl || ord.boltRider?.trackingUrl || null;
+                                const mCanCancel = mProv === 'bolt-api' && Boolean(ord.boltRideId || ord.boltRider?.rideId) && BOLT_CANCELLABLE_STATES.has(mState);
+                                const mCanRetry = mProv === 'bolt-api-error' || (mProv === 'bolt-api' && ['CANCELLED', 'CLIENT_CANCELLED', 'NO_DRIVER_FOUND', 'PAYMENT_BOOKING_FAILED', 'CLIENT_DID_NOT_SHOW'].includes(mState));
 
-                                  <View style={styles.mAutonomousRiderStatusBox}>
-                                    <Text style={styles.mAutonomousRiderStatusText}>
-                                      🛵 Courier Musa collects and confirms pickup automatically (like Bolt Delivery).
-                                    </Text>
+                                return (
+                                  <View style={{ width: '100%' }}>
+                                    {/* 🚴 Zero-Map Straight Line Courier Tracker */}
+                                    <MerchantStraightLineTracker
+                                      order={ord}
+                                      currentStore={currentMerchantStore}
+                                    />
+
+                                    <View style={styles.mAutonomousRiderStatusBox}>
+                                      <Text style={styles.mAutonomousRiderStatusText}>
+                                        {mProv === 'bolt-api-error'
+                                          ? `⚠️ Bolt Motorbike dispatch error: ${ord.boltError || ord.boltRider?.error || 'Unavailable'}`
+                                          : mProv === 'bolt-api'
+                                            ? `🏍️ Bolt Live (${ord.boltTrackingCode || ord.boltRider?.trackingCode || 'BOLT'}): ${formatBoltStateLabel(mState)}${ord.boltRider?.hasRealDriver ? ` • ${ord.boltRider.name}${ord.boltRider.plate ? ` (${ord.boltRider.plate})` : ''}` : ''}`
+                                            : '🏍️ Courier collects and confirms pickup automatically.'}
+                                      </Text>
+                                    </View>
+
+                                    {/* Merchant 1-Tap Bolt Contact / Map / Cancel / Retry Row */}
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                                      {mRiderPhone ? (
+                                        <>
+                                          <TouchableOpacity
+                                            onPress={() => handleCallBoltRider(mRiderPhone)}
+                                            style={{ backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                                          >
+                                            <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>📞 Call Rider</Text>
+                                          </TouchableOpacity>
+                                          <TouchableOpacity
+                                            onPress={() => handleWhatsAppBoltRider(mRiderPhone, ord.id)}
+                                            style={{ backgroundColor: '#16A34A', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                                          >
+                                            <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>💬 WhatsApp Rider</Text>
+                                          </TouchableOpacity>
+                                        </>
+                                      ) : null}
+                                      {mTrackingUrl ? (
+                                        <TouchableOpacity
+                                          onPress={() => handleOpenBoltTrackingUrl(mTrackingUrl)}
+                                          style={{ backgroundColor: '#0F172A', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                                        >
+                                          <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>🗺️ Bolt Map</Text>
+                                        </TouchableOpacity>
+                                      ) : null}
+                                      {mCanCancel ? (
+                                        <TouchableOpacity
+                                          onPress={() => handleCancelLiveBoltRide(ord)}
+                                          style={{ backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                                        >
+                                          <Text style={{ color: '#B91C1C', fontSize: 11.5, fontWeight: '800' }}>❌ Cancel Bolt</Text>
+                                        </TouchableOpacity>
+                                      ) : null}
+                                      {mCanRetry ? (
+                                        <TouchableOpacity
+                                          onPress={() => {
+                                            const retryStops = Array.isArray(ord.stops) && ord.stops.length > 0 ? ord.stops : [currentMerchantStore].filter(Boolean);
+                                            dispatchLiveBoltForOrder(ord, retryStops, currentMerchantStore?.name || ord.storeName).catch((err) => {
+                                              console.warn('[Bolt Merchant Retry Error]', err);
+                                            });
+                                          }}
+                                          style={{ backgroundColor: '#7C3AED', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                                        >
+                                          <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>🔄 Retry Bolt Motorbike</Text>
+                                        </TouchableOpacity>
+                                      ) : null}
+                                    </View>
+
+                                    <TouchableOpacity
+                                      style={[styles.mCompleteBtn, { backgroundColor: '#059669', marginTop: 6 }]}
+                                      onPress={() => completeMerchantOrder(ord.id)}
+                                    >
+                                      <Text style={styles.mCompleteBtnText}>
+                                        ⚡ Confirm Handover Now (Instant)
+                                      </Text>
+                                    </TouchableOpacity>
                                   </View>
-                                  <TouchableOpacity
-                                    style={[styles.mCompleteBtn, { backgroundColor: '#059669', marginTop: 6 }]}
-                                    onPress={() => completeMerchantOrder(ord.id)}
-                                  >
-                                    <Text style={styles.mCompleteBtnText}>
-                                      ⚡ Confirm Handover Now (Instant)
-                                    </Text>
-                                  </TouchableOpacity>
-                                </View>
-                              )}
+                                );
+                              })()}
 
                               {isDone && (
                                 <View style={styles.mCompletedBanner}>

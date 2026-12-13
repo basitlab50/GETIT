@@ -5,11 +5,120 @@
  * Routes Bolt OAuth2 + Ride Booker calls server-side so:
  *   1. Web browsers (admin.getitng.com) never hit CORS errors.
  *   2. BOLT_CLIENT_ID & BOLT_CLIENT_SECRET stay securely in Vercel Env Vars.
+ *   3. Delivery dispatches strictly prioritize Send Motorbike (delivery_motorbike),
+ *      falling back only to Bolt Send (delivery) — NEVER passenger taxis.
  */
 
 let cachedToken = null;
 let cachedTokenClientId = null;
 let tokenExpiresAt = 0;
+
+function normalizeE164Phone(rawPhone, fallback = '+2348032941194') {
+  const cleaned = String(rawPhone || '').replace(/[\s\-()]/g, '').trim();
+  if (!cleaned) return fallback;
+  if (/^\+\d{10,15}$/.test(cleaned)) return cleaned;
+  if (/^0[789]\d{9}$/.test(cleaned)) return `+234${cleaned.slice(1)}`;
+  if (/^234\d{10}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^[789]\d{9}$/.test(cleaned)) return `+234${cleaned}`;
+  return fallback;
+}
+
+function sanitizeStops(rawStops) {
+  const list = Array.isArray(rawStops) ? rawStops : [];
+  const mapped = list
+    .map((s) => ({
+      lat: Number(s?.latitude ?? s?.lat),
+      lng: Number(s?.longitude ?? s?.lng),
+    }))
+    .filter(
+      (s) =>
+        Number.isFinite(s.lat) &&
+        Number.isFinite(s.lng) &&
+        Math.abs(s.lat) > 0.001 &&
+        Math.abs(s.lng) > 0.001
+    );
+  // Bolt Ride Booker accepts 2..4 stops; if > 4, keep first 3 pickups + final drop-off
+  if (mapped.length > 4) {
+    return [...mapped.slice(0, 3), mapped[mapped.length - 1]];
+  }
+  return mapped;
+}
+
+function isMotorbikeCategory(cat) {
+  const optType = String(cat?.vehicle_option?.type || '').toLowerCase();
+  const optName = String(cat?.vehicle_option?.name || '').toLowerCase();
+  const vehCat = String(cat?.vehicle_category || '').toLowerCase();
+  return (
+    optType === 'delivery_motorbike' ||
+    optType.includes('motorbike') ||
+    optType.includes('moto') ||
+    optName.includes('motorbike') ||
+    optName.includes('bike') ||
+    vehCat.includes('motorbike')
+  );
+}
+
+function isBoltSendCarCategory(cat) {
+  const optType = String(cat?.vehicle_option?.type || '').toLowerCase();
+  const optName = String(cat?.vehicle_option?.name || '').toLowerCase();
+  const vehCat = String(cat?.vehicle_category || '').toLowerCase();
+  if (isMotorbikeCategory(cat)) return false;
+  return (
+    vehCat === 'delivery' ||
+    optType === 'delivery' ||
+    optName.includes('bolt send') ||
+    optName.includes('delivery')
+  );
+}
+
+function pickAvailableEstimation(cat) {
+  const ests = Array.isArray(cat?.estimations) ? cat.estimations : [];
+  return (
+    ests.find((e) => e && e.fare_id && e.eta !== null && e.eta !== undefined) ||
+    null
+  );
+}
+
+function selectDeliveryCategory(categories, { isSandbox, deliveryMode = 'motorbike_first', allowPassengerFallback = false } = {}) {
+  const list = Array.isArray(categories) ? categories : [];
+
+  // Sandbox only exposes mock car categories (comfort/standard)
+  if (isSandbox) {
+    for (const c of list) {
+      const est = pickAvailableEstimation(c) || (c?.estimations || []).find((e) => e?.fare_id);
+      if (est) return { category: c, estimation: est, matchedKind: 'sandbox' };
+    }
+    return { category: null, estimation: null, matchedKind: 'none' };
+  }
+
+  // 1. Primary: Send Motorbike (delivery_motorbike) with live available ETA
+  for (const c of list) {
+    if (isMotorbikeCategory(c)) {
+      const est = pickAvailableEstimation(c);
+      if (est) return { category: c, estimation: est, matchedKind: 'delivery_motorbike' };
+    }
+  }
+
+  // 2. Secondary (unless motorbike_only): Bolt Send car delivery with live available ETA
+  if (deliveryMode !== 'motorbike_only') {
+    for (const c of list) {
+      if (isBoltSendCarCategory(c)) {
+        const est = pickAvailableEstimation(c);
+        if (est) return { category: c, estimation: est, matchedKind: 'delivery_car' };
+      }
+    }
+  }
+
+  // 3. Never dispatch passenger taxis unless explicitly opted-in
+  if (allowPassengerFallback) {
+    for (const c of list) {
+      const est = pickAvailableEstimation(c);
+      if (est) return { category: c, estimation: est, matchedKind: 'passenger_fallback' };
+    }
+  }
+
+  return { category: null, estimation: null, matchedKind: 'none' };
+}
 
 function getBoltEndpoints(isSandbox, sandboxUuid) {
   if (isSandbox) {
@@ -21,6 +130,10 @@ function getBoltEndpoints(isSandbox, sandboxUuid) {
         `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/details?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
       locationUrl: (rideId) =>
         `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/location?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
+      cancellationFeeUrl: (rideId) =>
+        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/cancellation_fee?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
+      receiptUrl: (rideId) =>
+        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/receipt?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
       controlStateUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/control/state?${uuidParam}`,
       cancelUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/cancel?${uuidParam}`,
     };
@@ -32,6 +145,10 @@ function getBoltEndpoints(isSandbox, sandboxUuid) {
       `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/details?ride_id=${encodeURIComponent(rideId)}`,
     locationUrl: (rideId) =>
       `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/location?ride_id=${encodeURIComponent(rideId)}`,
+    cancellationFeeUrl: (rideId) =>
+      `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/cancellation_fee?ride_id=${encodeURIComponent(rideId)}`,
+    receiptUrl: (rideId) =>
+      `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/receipt?ride_id=${encodeURIComponent(rideId)}`,
     cancelUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v1/rides/cancel',
   };
 }
@@ -119,7 +236,7 @@ export default async function handler(req, res) {
       payload.environment ||
       process.env.BOLT_ENVIRONMENT ||
       process.env.VITE_BOLT_ENVIRONMENT ||
-      'sandbox'
+      'production'
     ).trim();
 
     if (!clientId || !clientSecret) {
@@ -153,16 +270,18 @@ export default async function handler(req, res) {
     }
 
     if (action === 'estimate') {
-      const rawStops = Array.isArray(payload.stops) ? payload.stops : [];
       const effectiveStops = isSandbox
         ? [
             { lat: 59.424163, lng: 24.747337 },
             { lat: 59.433827, lng: 24.744215 },
           ]
-        : rawStops.map((s) => ({
-            lat: Number(s.latitude ?? s.lat),
-            lng: Number(s.longitude ?? s.lng),
-          }));
+        : sanitizeStops(payload.stops);
+
+      if (effectiveStops.length < 2) {
+        return res.status(400).json({
+          error: 'At least 2 valid GPS stops (pickup shop + customer drop-off) are required for Bolt estimation.',
+        });
+      }
 
       const boltRes = await fetch(endpoints.estimationUrl, {
         method: 'POST',
@@ -183,32 +302,69 @@ export default async function handler(req, res) {
         });
       }
 
-      const category = data.categories?.[0];
-      const estimation = category?.estimations?.[0];
+      const { category, estimation, matchedKind } = selectDeliveryCategory(data.categories, {
+        isSandbox,
+        deliveryMode: payload.deliveryMode || 'motorbike_first',
+        allowPassengerFallback: Boolean(payload.allowPassengerFallback),
+      });
+
+      const availableSummary = (data.categories || []).map((c) => ({
+        vehicleCategory: c.vehicle_category,
+        optionType: c.vehicle_option?.type,
+        optionName: c.vehicle_option?.name,
+        eta: c.estimations?.[0]?.eta ?? null,
+        price: c.estimations?.[0]?.price?.amount ?? null,
+      }));
+
+      if (!category || !estimation?.fare_id) {
+        return res.status(409).json({
+          error:
+            'No Bolt Send Motorbike (or Bolt Send delivery courier) is currently available near the pickup location. Passenger taxis are blocked for deliveries — please retry in a moment.',
+          availableCategories: availableSummary,
+          isSandbox,
+        });
+      }
+
+      // Use autosnapped stops from Bolt if returned so create() matches estimate() exactly
+      const snappedStops =
+        Array.isArray(data.stops) && data.stops.length === effectiveStops.length
+          ? sanitizeStops(data.stops)
+          : effectiveStops;
+
       return res.status(200).json({
         success: true,
-        fareId: estimation?.fare_id,
-        etaSeconds: estimation?.eta,
-        price: estimation?.price,
-        vehicleCategory: category?.vehicle_category,
-        effectiveStops,
+        fareId: estimation.fare_id,
+        etaSeconds: estimation.eta,
+        price: estimation.price,
+        vehicleCategory: category.vehicle_category,
+        vehicleOptionType: category.vehicle_option?.type || category.vehicle_category,
+        vehicleOptionName: category.vehicle_option?.name || 'Send Motorbike',
+        matchedKind,
+        availableCategories: availableSummary,
+        effectiveStops: snappedStops.length >= 2 ? snappedStops : effectiveStops,
         sandboxUuid,
         isSandbox,
       });
     }
 
     if (action === 'create') {
-      const rawStops = Array.isArray(payload.stops) ? payload.stops : [];
       const effectiveStops = isSandbox
         ? [
             { lat: 59.424163, lng: 24.747337 },
             { lat: 59.433827, lng: 24.744215 },
           ]
-        : rawStops.map((s) => ({
-            lat: Number(s.latitude ?? s.lat),
-            lng: Number(s.longitude ?? s.lng),
-          }));
+        : sanitizeStops(payload.stops);
 
+      if (effectiveStops.length < 2) {
+        return res.status(400).json({
+          error: 'At least 2 valid GPS stops (pickup shop + customer drop-off) are required to create a Bolt delivery.',
+        });
+      }
+      if (!payload.fareId) {
+        return res.status(400).json({ error: 'fareId is required to create a Bolt ride.' });
+      }
+
+      const normalizedPhone = normalizeE164Phone(payload.customerPhone, '+2348032941194');
       const boltRes = await fetch(endpoints.createUrl, {
         method: 'POST',
         headers: {
@@ -218,11 +374,11 @@ export default async function handler(req, res) {
         body: JSON.stringify({
           fare_id: payload.fareId,
           user: {
-            name: payload.customerName || 'Valued Customer',
-            phone: payload.customerPhone || '+2348032941194',
+            name: String(payload.customerName || 'GETIT Customer').trim().slice(0, 80),
+            phone: normalizedPhone,
           },
           stops: effectiveStops,
-          note_to_driver: payload.note || 'GETIT Abuja Delivery',
+          note_to_driver: String(payload.note || 'GETIT Abuja Motorbike Delivery').trim().slice(0, 500),
         }),
       });
       const data = await boltRes.json().catch(() => ({}));
@@ -254,6 +410,7 @@ export default async function handler(req, res) {
         rideId: data.ride_id,
         sandboxUuid,
         isSandbox,
+        normalizedPhone,
       });
     }
 
@@ -268,6 +425,7 @@ export default async function handler(req, res) {
       if (!boltRes.ok) {
         return res.status(boltRes.status).json({
           error: `Bolt Details Error (${boltRes.status}): ${data.message || JSON.stringify(data)}`,
+          boltErrorCode: data.message || data.code || null,
           raw: data,
         });
       }
@@ -285,10 +443,47 @@ export default async function handler(req, res) {
       if (!boltRes.ok) {
         return res.status(boltRes.status).json({
           error: `Bolt Location Error (${boltRes.status}): ${data.message || JSON.stringify(data)}`,
+          boltErrorCode: data.message || data.code || null,
           raw: data,
         });
       }
-      return res.status(200).json(data);
+      return res.status(200).json({ ...data, isSandbox });
+    }
+
+    if (action === 'cancellation_fee') {
+      if (!payload.rideId) {
+        return res.status(400).json({ error: 'rideId is required' });
+      }
+      const boltRes = await fetch(endpoints.cancellationFeeUrl(payload.rideId), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await boltRes.json().catch(() => ({}));
+      if (!boltRes.ok) {
+        return res.status(boltRes.status).json({
+          error: `Bolt Cancellation Fee Error (${boltRes.status}): ${data.message || JSON.stringify(data)}`,
+          boltErrorCode: data.message || data.code || null,
+          raw: data,
+        });
+      }
+      return res.status(200).json({ success: true, ...data, isSandbox });
+    }
+
+    if (action === 'receipt') {
+      if (!payload.rideId) {
+        return res.status(400).json({ error: 'rideId is required' });
+      }
+      const boltRes = await fetch(endpoints.receiptUrl(payload.rideId), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await boltRes.json().catch(() => ({}));
+      if (!boltRes.ok) {
+        return res.status(boltRes.status).json({
+          error: `Bolt Receipt Error (${boltRes.status}): ${data.message || JSON.stringify(data)}`,
+          boltErrorCode: data.message || data.code || null,
+          raw: data,
+        });
+      }
+      return res.status(200).json({ success: true, ...data, isSandbox });
     }
 
     if (action === 'advance_state') {
@@ -339,12 +534,13 @@ export default async function handler(req, res) {
       return res.status(boltRes.status).json({
         success: boltRes.ok,
         status: boltRes.status,
+        boltErrorCode: data.message || data.code || null,
         data,
       });
     }
 
     return res.status(400).json({
-      error: `Unsupported Bolt action "${action}". Expected: token, sandbox_session, estimate, create, details, location, advance_state, cancel.`,
+      error: `Unsupported Bolt action "${action}". Expected: token, sandbox_session, estimate, create, details, location, cancellation_fee, receipt, advance_state, cancel.`,
     });
   } catch (err) {
     return res.status(500).json({ error: err?.message || 'Bolt proxy error' });

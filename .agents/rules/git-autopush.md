@@ -1,3 +1,7 @@
+---
+trigger: always_on
+---
+
 # Automatic Git Push Rule
 
 After completing any code modifications, design updates, or feature additions requested by the user, ALWAYS automatically stage, commit, and push the changes to GitHub:

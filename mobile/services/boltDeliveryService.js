@@ -2,18 +2,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 /**
  * =========================================================================
- * GETIT BOLT RIDE BOOKER & FLEET DISPATCH ENGINE
+ * GETIT BOLT RIDE BOOKER & LIVE MOTORBIKE DISPATCH ENGINE (MOBILE)
  * =========================================================================
- * 
- * Official Bolt for Business / Ride Booker API Integration:
- * - OAuth2 Client Credentials authentication with token caching
- * - Support for Sandbox (live mocked drivers) and Production (real street fleet)
- * - Multi-stop sequential pickup & delivery routing
- * - Live driver location & tracking URL extraction
- * - Graceful fallback to deterministic local fleet if offline
+ * Official Bolt Ride Booker API Integration:
+ * - Strictly prioritizes Bolt Send Motorbike (`delivery_motorbike`),
+ *   falling back only to Bolt Send (`delivery`) — never passenger taxis.
+ * - Routes through GETIT Vercel Proxy (`/api/bolt`) with direct OAuth fallback.
+ * - Real Production lifecycle support: SEARCHING -> DRIVER_ON_ROUTE_TO_CLIENT
+ *   -> ARRIVED_AT_CLIENT -> DRIVING_WITH_CLIENT -> COMPLETED.
+ * - Live details polling (10s), live GPS location polling (4s), cancellation
+ *   fee check, ride cancellation, and final receipt fetch.
  */
 
-const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config';
+const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config_v2';
 const REVOKED_LEGACY_CLIENT_ID = 'zPYgwSQ-6ddTAle-2-nOH';
 const BOLT_PROXY_URL =
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_PROXY_URL) ||
@@ -24,25 +25,155 @@ const DEFAULT_BOLT_CLIENT_ID =
 const DEFAULT_BOLT_CLIENT_SECRET =
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_SECRET) || '';
 const DEFAULT_BOLT_ENV =
-  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_ENVIRONMENT) || 'sandbox';
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_ENVIRONMENT) || 'production';
 
 export const DEFAULT_BOLT_CONFIG = {
   clientId: DEFAULT_BOLT_CLIENT_ID,
   clientSecret: DEFAULT_BOLT_CLIENT_SECRET,
-  environment: DEFAULT_BOLT_ENV, // 'sandbox' | 'production'
+  environment: DEFAULT_BOLT_ENV, // 'production' | 'sandbox'
   isLiveActive: true,
 };
+
+export const BOLT_TERMINAL_STATES = new Set([
+  'COMPLETED',
+  'FINISHED',
+  'CANCELLED',
+  'CLIENT_CANCELLED',
+  'CLIENT_DID_NOT_SHOW',
+  'NO_DRIVER_FOUND',
+  'PAYMENT_BOOKING_FAILED',
+]);
+
+export const BOLT_CANCELLABLE_STATES = new Set([
+  'SEARCHING',
+  'DRIVER_ON_ROUTE_TO_CLIENT',
+  'ARRIVED_AT_CLIENT',
+]);
 
 let cachedBoltConfig = null;
 let cachedToken = null;
 let tokenExpiresAt = 0;
 let cachedSandboxUuid = null;
 
+export function normalizeE164Phone(rawPhone, fallback = '+2348032941194') {
+  const cleaned = String(rawPhone || '').replace(/[\s\-()]/g, '').trim();
+  if (!cleaned) return fallback;
+  if (/^\+\d{10,15}$/.test(cleaned)) return cleaned;
+  if (/^0[789]\d{9}$/.test(cleaned)) return `+234${cleaned.slice(1)}`;
+  if (/^234\d{10}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^[789]\d{9}$/.test(cleaned)) return `+234${cleaned}`;
+  return fallback;
+}
+
+function toLatLng(point) {
+  if (!point) return null;
+  const lat = Number(point.latitude ?? point.lat);
+  const lng = Number(point.longitude ?? point.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) < 0.001 || Math.abs(lng) < 0.001) {
+    return null;
+  }
+  return { lat, lng };
+}
+
 /**
- * Get active Bolt configuration (from AsyncStorage or environment defaults)
+ * Always builds valid Bolt stops: [Shop 1, (Shop 2..3), Customer Drop-off]
+ * Guarantees 2..4 stops and guarantees final stop is the customer's delivery GPS.
  */
+export function buildBoltRouteStops(pickupStops = [], storeLocation = null, deliveryLocation = null) {
+  const pickups = [];
+  const rawPickups = Array.isArray(pickupStops) && pickupStops.length > 0 ? pickupStops : [storeLocation];
+
+  for (const s of rawPickups) {
+    const pt = toLatLng(s);
+    if (!pt) continue;
+    const isDup = pickups.some(
+      (p) => Math.abs(p.lat - pt.lat) < 0.00015 && Math.abs(p.lng - pt.lng) < 0.00015
+    );
+    if (!isDup) pickups.push(pt);
+    if (pickups.length >= 3) break; // Bolt max 4 stops total => max 3 pickups + 1 drop-off
+  }
+
+  if (pickups.length === 0) {
+    const fallbackPickup = toLatLng(storeLocation) || { lat: 9.0765, lng: 7.4820 };
+    pickups.push(fallbackPickup);
+  }
+
+  const dropoff = toLatLng(deliveryLocation);
+  if (dropoff) {
+    const last = pickups[pickups.length - 1];
+    const sameAsLast =
+      last && Math.abs(last.lat - dropoff.lat) < 0.00015 && Math.abs(last.lng - dropoff.lng) < 0.00015;
+    if (!sameAsLast) {
+      return [...pickups, dropoff];
+    }
+    // Offset slightly only if test shop & customer are at exact identical GPS pin (Bolt requires distinct stops)
+    return [...pickups, { lat: Number((dropoff.lat + 0.0015).toFixed(6)), lng: Number((dropoff.lng + 0.0015).toFixed(6)) }];
+  }
+
+  if (pickups.length >= 2) return pickups;
+  return [pickups[0], { lat: 9.0882, lng: 7.4933 }];
+}
+
+function isMotorbikeCategory(cat) {
+  const optType = String(cat?.vehicle_option?.type || '').toLowerCase();
+  const optName = String(cat?.vehicle_option?.name || '').toLowerCase();
+  const vehCat = String(cat?.vehicle_category || '').toLowerCase();
+  return (
+    optType === 'delivery_motorbike' ||
+    optType.includes('motorbike') ||
+    optType.includes('moto') ||
+    optName.includes('motorbike') ||
+    optName.includes('bike') ||
+    vehCat.includes('motorbike')
+  );
+}
+
+function isBoltSendCarCategory(cat) {
+  const optType = String(cat?.vehicle_option?.type || '').toLowerCase();
+  const optName = String(cat?.vehicle_option?.name || '').toLowerCase();
+  const vehCat = String(cat?.vehicle_category || '').toLowerCase();
+  if (isMotorbikeCategory(cat)) return false;
+  return (
+    vehCat === 'delivery' ||
+    optType === 'delivery' ||
+    optName.includes('bolt send') ||
+    optName.includes('delivery')
+  );
+}
+
+function pickAvailableEstimation(cat) {
+  const ests = Array.isArray(cat?.estimations) ? cat.estimations : [];
+  return ests.find((e) => e && e.fare_id && e.eta !== null && e.eta !== undefined) || null;
+}
+
+function selectDeliveryCategory(categories, { isSandbox, deliveryMode = 'motorbike_first' } = {}) {
+  const list = Array.isArray(categories) ? categories : [];
+  if (isSandbox) {
+    for (const c of list) {
+      const est = pickAvailableEstimation(c) || (c?.estimations || []).find((e) => e?.fare_id);
+      if (est) return { category: c, estimation: est, matchedKind: 'sandbox' };
+    }
+    return { category: null, estimation: null, matchedKind: 'none' };
+  }
+  for (const c of list) {
+    if (isMotorbikeCategory(c)) {
+      const est = pickAvailableEstimation(c);
+      if (est) return { category: c, estimation: est, matchedKind: 'delivery_motorbike' };
+    }
+  }
+  if (deliveryMode !== 'motorbike_only') {
+    for (const c of list) {
+      if (isBoltSendCarCategory(c)) {
+        const est = pickAvailableEstimation(c);
+        if (est) return { category: c, estimation: est, matchedKind: 'delivery_car' };
+      }
+    }
+  }
+  return { category: null, estimation: null, matchedKind: 'none' };
+}
+
 export async function getBoltConfig() {
-  if (cachedBoltConfig && cachedBoltConfig.clientId) return cachedBoltConfig;
+  if (cachedBoltConfig && cachedBoltConfig.environment) return cachedBoltConfig;
   try {
     const raw = await AsyncStorage.getItem(BOLT_STORAGE_KEY);
     if (raw) {
@@ -64,12 +195,10 @@ export async function getBoltConfig() {
   return cachedBoltConfig;
 }
 
-/**
- * Save updated Bolt configuration (from Admin Dashboard)
- */
 export async function saveBoltConfig(newConfig) {
   cachedBoltConfig = { ...DEFAULT_BOLT_CONFIG, ...newConfig };
-  cachedToken = null; // Invalidate cached token on credential update
+  cachedToken = null;
+  cachedSandboxUuid = null;
   try {
     await AsyncStorage.setItem(BOLT_STORAGE_KEY, JSON.stringify(cachedBoltConfig));
   } catch (e) {
@@ -78,9 +207,6 @@ export async function saveBoltConfig(newConfig) {
   return cachedBoltConfig;
 }
 
-/**
- * Obtain a valid OAuth2 Bearer Access Token with proactive refresh (~80% lifetime)
- */
 export async function getBoltAccessToken() {
   const now = Date.now();
   if (cachedToken && now < tokenExpiresAt) {
@@ -98,8 +224,6 @@ export async function getBoltAccessToken() {
   params.append('grant_type', 'client_credentials');
   params.append('scope', 'ridebooker:api');
 
-  console.log('[Bolt Gateway] Requesting new OAuth token from https://oidc.bolt.eu/token...');
-
   const res = await fetch('https://oidc.bolt.eu/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -113,32 +237,21 @@ export async function getBoltAccessToken() {
 
   const data = await res.json();
   cachedToken = data.access_token;
-  // Expire 60s before actual expiry window to avoid 401s in flight
   const expiresInMs = (Number(data.expires_in) || 600) * 1000;
-  tokenExpiresAt = now + (expiresInMs - 60000);
-
-  console.log('[Bolt Gateway] OAuth token obtained successfully. Valid for', Math.round(expiresInMs / 1000), 'seconds.');
+  tokenExpiresAt = now + Math.max(30000, expiresInMs - 60000);
   return cachedToken;
 }
 
-/**
- * Create or reuse a Bolt Sandbox instance session UUID
- */
 export async function getBoltSandboxSession() {
   if (cachedSandboxUuid) return cachedSandboxUuid;
-
   const token = await getBoltAccessToken();
-  console.log('[Bolt Gateway] Creating fresh Sandbox instance session...');
-
   const res = await fetch('https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/control/create', {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${token}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      features: { webhooks: { enabled: false } },
-    }),
+    body: JSON.stringify({ features: { webhooks: { enabled: false } } }),
   });
 
   if (!res.ok) {
@@ -148,21 +261,23 @@ export async function getBoltSandboxSession() {
 
   const data = await res.json();
   cachedSandboxUuid = data.uuid;
-  console.log('[Bolt Gateway] Active Sandbox UUID:', cachedSandboxUuid);
   return cachedSandboxUuid;
 }
 
-/**
- * Format endpoints based on active environment (sandbox vs production)
- */
 function getBoltEndpoints(isSandbox, sandboxUuid) {
   if (isSandbox) {
-    const uuidParam = `uuid=${sandboxUuid}`;
+    const uuidParam = `uuid=${encodeURIComponent(sandboxUuid)}`;
     return {
       estimationUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v2/sandbox/rides/estimations?${uuidParam}`,
       createUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/create?${uuidParam}`,
-      detailsUrl: (rideId) => `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/details?${uuidParam}&ride_id=${rideId}`,
-      locationUrl: (rideId) => `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/location?${uuidParam}&ride_id=${rideId}`,
+      detailsUrl: (rideId) =>
+        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/details?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
+      locationUrl: (rideId) =>
+        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/location?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
+      cancellationFeeUrl: (rideId) =>
+        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/cancellation_fee?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
+      receiptUrl: (rideId) =>
+        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/receipt?${uuidParam}&ride_id=${encodeURIComponent(rideId)}`,
       controlStateUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/control/state?${uuidParam}`,
       cancelUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/cancel?${uuidParam}`,
     };
@@ -170,39 +285,67 @@ function getBoltEndpoints(isSandbox, sandboxUuid) {
   return {
     estimationUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v2/rides/estimations',
     createUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v1/rides/create',
-    detailsUrl: (rideId) => `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/details?ride_id=${rideId}`,
-    locationUrl: (rideId) => `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/location?ride_id=${rideId}`,
+    detailsUrl: (rideId) =>
+      `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/details?ride_id=${encodeURIComponent(rideId)}`,
+    locationUrl: (rideId) =>
+      `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/location?ride_id=${encodeURIComponent(rideId)}`,
+    cancellationFeeUrl: (rideId) =>
+      `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/cancellation_fee?ride_id=${encodeURIComponent(rideId)}`,
+    receiptUrl: (rideId) =>
+      `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/receipt?ride_id=${encodeURIComponent(rideId)}`,
     cancelUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v1/rides/cancel',
   };
 }
 
-/**
- * Estimate time and fare for a multi-stop route
- */
-export async function estimateBoltRide({ stops, paymentMethods = ['business'] }) {
+async function callBoltProxy(action, body = {}, opts = {}) {
+  const config = await getBoltConfig();
+  const environment = opts.environment || config.environment || 'production';
+  const payload = {
+    action,
+    environment,
+    ...(opts.sandboxUuid || cachedSandboxUuid ? { sandboxUuid: opts.sandboxUuid || cachedSandboxUuid } : {}),
+    ...(config.clientId ? { clientId: config.clientId } : {}),
+    ...(config.clientSecret ? { clientSecret: config.clientSecret } : {}),
+    ...body,
+  };
+
+  const r = await fetch(BOLT_PROXY_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(d.error || d.message || `Bolt proxy HTTP ${r.status}`);
+    err.status = r.status;
+    err.boltErrorCode = d.boltErrorCode || null;
+    err.data = d;
+    throw err;
+  }
+  if (d.sandboxUuid) {
+    cachedSandboxUuid = d.sandboxUuid;
+  }
+  return d;
+}
+
+export async function estimateBoltRide({ stops, paymentMethods = ['business'], deliveryMode = 'motorbike_first' }) {
   const config = await getBoltConfig();
   const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
+  const isSandbox = config.environment !== 'production';
   const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
   const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
 
-  // In sandbox, coordinates must match Bolt sandbox service area (e.g. Tallinn mock coords)
   const effectiveStops = isSandbox
     ? [
         { lat: 59.424163, lng: 24.747337 },
         { lat: 59.433827, lng: 24.744215 },
       ]
-    : stops.map((s) => ({
-        lat: Number(s.latitude || s.lat),
-        lng: Number(s.longitude || s.lng),
-      }));
-
-  console.log(`[Bolt Gateway] Estimating ride (${isSandbox ? 'SANDBOX' : 'PRODUCTION'}) with ${effectiveStops.length} stops...`);
+    : stops.map((s) => ({ lat: Number(s.latitude ?? s.lat), lng: Number(s.longitude ?? s.lng) }));
 
   const res = await fetch(endpoints.estimationUrl, {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${token}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -216,33 +359,48 @@ export async function estimateBoltRide({ stops, paymentMethods = ['business'] })
     throw new Error(`Bolt Estimation Error (${res.status}): ${data.message || JSON.stringify(data)}`);
   }
 
-  const category = data.categories?.[0];
-  const estimation = category?.estimations?.[0];
+  const { category, estimation, matchedKind } = selectDeliveryCategory(data.categories, {
+    isSandbox,
+    deliveryMode,
+  });
+
+  if (!category || !estimation?.fare_id) {
+    throw new Error(
+      'No Bolt Send Motorbike (or Bolt Send delivery courier) is currently available near the pickup location. Please retry in a moment.'
+    );
+  }
+
+  const snappedStops =
+    Array.isArray(data.stops) && data.stops.length === effectiveStops.length
+      ? data.stops.map((s) => ({ lat: Number(s.lat ?? s.latitude), lng: Number(s.lng ?? s.longitude) }))
+      : effectiveStops;
 
   return {
     success: true,
-    fareId: estimation?.fare_id,
-    etaSeconds: estimation?.eta,
-    price: estimation?.price,
-    vehicleCategory: category?.vehicle_category,
-    effectiveStops,
+    fareId: estimation.fare_id,
+    etaSeconds: estimation.eta,
+    price: estimation.price,
+    vehicleCategory: category.vehicle_category,
+    vehicleOptionType: category.vehicle_option?.type || category.vehicle_category,
+    vehicleOptionName: category.vehicle_option?.name || 'Send Motorbike',
+    matchedKind,
+    effectiveStops: snappedStops,
+    sandboxUuid,
+    isSandbox,
     raw: data,
   };
 }
 
-/**
- * Dispatch / Book a Ride using a valid fare_id
- */
 export async function createBoltRide({
   fareId,
-  customerName = 'Valued Customer',
+  customerName = 'GETIT Customer',
   customerPhone = '+2348032941194',
   stops,
-  note = 'GETIT Abuja Delivery',
+  note = 'GETIT Abuja Motorbike Delivery',
 }) {
   const config = await getBoltConfig();
   const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
+  const isSandbox = config.environment !== 'production';
   const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
   const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
 
@@ -251,27 +409,22 @@ export async function createBoltRide({
         { lat: 59.424163, lng: 24.747337 },
         { lat: 59.433827, lng: 24.744215 },
       ]
-    : stops.map((s) => ({
-        lat: Number(s.latitude || s.lat),
-        lng: Number(s.longitude || s.lng),
-      }));
-
-  console.log(`[Bolt Gateway] Booking ride with fare_id ${fareId?.substring(0, 16)}...`);
+    : stops.map((s) => ({ lat: Number(s.latitude ?? s.lat), lng: Number(s.longitude ?? s.lng) }));
 
   const res = await fetch(endpoints.createUrl, {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${token}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
       fare_id: fareId,
       user: {
-        name: customerName,
-        phone: customerPhone,
+        name: String(customerName || 'GETIT Customer').trim().slice(0, 80),
+        phone: normalizeE164Phone(customerPhone),
       },
       stops: effectiveStops,
-      note_to_driver: note,
+      note_to_driver: String(note || 'GETIT Abuja Motorbike Delivery').trim().slice(0, 500),
     }),
   });
 
@@ -280,15 +433,12 @@ export async function createBoltRide({
     throw new Error(`Bolt Create Ride Error (${res.status}): ${data.message || JSON.stringify(data)}`);
   }
 
-  console.log('[Bolt Gateway] Ride created successfully! Ride ID:', data.ride_id);
-
-  // If in sandbox, immediately trigger assignment so rider details are populated
-  if (isSandbox && endpoints.controlStateUrl) {
+  if (isSandbox && endpoints.controlStateUrl && data.ride_id) {
     try {
       await fetch(endpoints.controlStateUrl, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -296,10 +446,7 @@ export async function createBoltRide({
           ride_state: 'DRIVER_ON_ROUTE_TO_CLIENT',
         }),
       });
-      console.log('[Bolt Gateway: Sandbox] Auto-advanced to DRIVER_ON_ROUTE_TO_CLIENT.');
-    } catch (e) {
-      console.warn('[Bolt Gateway: Sandbox] State auto-advance notice:', e.message);
-    }
+    } catch {}
   }
 
   return {
@@ -310,62 +457,216 @@ export async function createBoltRide({
   };
 }
 
-/**
- * Fetch active ride details (driver, vehicle, status, tracking URL)
- */
-export async function getBoltRideDetails(rideId) {
-  const config = await getBoltConfig();
-  const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
-  const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
-  const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
+export async function getBoltRideDetails(rideId, opts = {}) {
+  try {
+    return await callBoltProxy('details', { rideId }, opts);
+  } catch (proxyErr) {
+    const config = await getBoltConfig();
+    if (!config.clientId || !config.clientSecret) throw proxyErr;
+    const token = await getBoltAccessToken();
+    const isSandbox = (opts.environment || config.environment) !== 'production';
+    const sandboxUuid = isSandbox ? opts.sandboxUuid || (await getBoltSandboxSession()) : null;
+    const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
 
-  const res = await fetch(endpoints.detailsUrl(rideId), {
-    headers: { 'Authorization': `Bearer ${token}` },
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`Bolt Details Error (${res.status}): ${data.message || JSON.stringify(data)}`);
+    const res = await fetch(endpoints.detailsUrl(rideId), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(`Bolt Details Error (${res.status}): ${data.message || JSON.stringify(data)}`);
+    }
+    return { ...data, sandboxUuid, isSandbox };
   }
-
-  return data;
 }
 
-/**
- * In Sandbox mode, advance the ride state to simulate lifecycle stages
- */
-export async function advanceBoltSandboxState(rideId, nextState = 'ARRIVED_AT_CLIENT') {
-  const config = await getBoltConfig();
-  const token = await getBoltAccessToken();
-  const sandboxUuid = await getBoltSandboxSession();
-  const endpoints = getBoltEndpoints(true, sandboxUuid);
+export function parseBoltDetails(details, { vehicleOptionName = 'Bolt Send Motorbike', isSandbox = false } = {}) {
+  const state = String(details?.state || 'SEARCHING').toUpperCase();
+  const v = details?.vehicle || null;
+  const hasRealDriver = Boolean(v && (v.driver_name || v.driver_phone || v.car_reg_number));
 
-  console.log(`[Bolt Sandbox] Advancing ride #${rideId} to ${nextState}...`);
+  const vehicleDesc = hasRealDriver
+    ? [v.car_make, v.car_model].filter(Boolean).join(' ') || vehicleOptionName
+    : vehicleOptionName;
 
-  const res = await fetch(endpoints.controlStateUrl, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      ride_id: Number(rideId),
-      ride_state: nextState,
-    }),
-  });
+  const etaMinutes =
+    details?.eta_to_client !== null && details?.eta_to_client !== undefined
+      ? Math.max(1, Math.round(Number(details.eta_to_client) / 60))
+      : null;
 
-  const data = await res.json().catch(() => ({}));
   return {
-    success: res.ok,
-    status: res.status,
-    nextState,
-    data,
+    rideId: details?.ride_id,
+    boltState: state,
+    hasRealDriver,
+    isSearchingDriver: state === 'SEARCHING' || !hasRealDriver,
+    isTerminal: BOLT_TERMINAL_STATES.has(state),
+    isCancellable: BOLT_CANCELLABLE_STATES.has(state),
+    isSandbox: Boolean(details?.isSandbox ?? isSandbox),
+    sandboxUuid: details?.sandboxUuid || null,
+    trackingUrl: details?.tracking_url || null,
+    etaSeconds: details?.eta_to_client ?? null,
+    etaMinutes,
+    rider: hasRealDriver
+      ? {
+          id: `bolt-${details?.ride_id}`,
+          name: v.driver_name || 'Bolt Rider',
+          phone: v.driver_phone || null,
+          rating: '4.95',
+          vehicle: vehicleDesc,
+          plate: v.car_reg_number || null,
+          avatar: '🏍️',
+          driverPicture: v.driver_picture || null,
+        }
+      : {
+          id: `bolt-searching-${details?.ride_id || 'pending'}`,
+          name: 'Searching for Bolt Motorbike...',
+          phone: null,
+          rating: null,
+          vehicle: vehicleOptionName || 'Send Motorbike',
+          plate: null,
+          avatar: '🏍️',
+          driverPicture: null,
+        },
+    raw: details,
   };
 }
 
 /**
- * Standard simulated fallback riders (Abuja & Lagos) for offline resilience
+ * Poll Bolt live details (respect Bolt's 10s minimum interval!)
+ */
+export async function pollBoltRideDetails(rideId, opts = {}) {
+  const details = await getBoltRideDetails(rideId, opts);
+  return parseBoltDetails(details, opts);
+}
+
+/**
+ * Poll Bolt live GPS coordinates (active rides only; Bolt allows up to 1s, we poll ~4s)
+ */
+export async function getBoltRideLocation(rideId, opts = {}) {
+  let data;
+  try {
+    data = await callBoltProxy('location', { rideId }, opts);
+  } catch (proxyErr) {
+    if (proxyErr?.boltErrorCode) {
+      return { success: false, boltErrorCode: proxyErr.boltErrorCode, error: proxyErr.message };
+    }
+    const config = await getBoltConfig();
+    if (!config.clientId || !config.clientSecret) {
+      return { success: false, error: proxyErr.message };
+    }
+    const token = await getBoltAccessToken();
+    const isSandbox = (opts.environment || config.environment) !== 'production';
+    const sandboxUuid = isSandbox ? opts.sandboxUuid || (await getBoltSandboxSession()) : null;
+    const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
+    const res = await fetch(endpoints.locationUrl(rideId), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        success: false,
+        boltErrorCode: data.message || data.code || null,
+        error: data.message || `Location HTTP ${res.status}`,
+      };
+    }
+  }
+
+  const lat = Number(data?.lat ?? data?.latitude ?? data?.location?.lat);
+  const lng = Number(data?.lng ?? data?.longitude ?? data?.location?.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { success: false, error: 'Driver location unavailable yet', raw: data };
+  }
+  return {
+    success: true,
+    latitude: lat,
+    longitude: lng,
+    bearing: Number.isFinite(Number(data?.bearing)) ? Number(data.bearing) : null,
+    raw: data,
+  };
+}
+
+export async function getBoltCancellationFee(rideId, opts = {}) {
+  try {
+    return await callBoltProxy('cancellation_fee', { rideId }, opts);
+  } catch (proxyErr) {
+    const config = await getBoltConfig();
+    if (!config.clientId || !config.clientSecret) throw proxyErr;
+    const token = await getBoltAccessToken();
+    const isSandbox = (opts.environment || config.environment) !== 'production';
+    const sandboxUuid = isSandbox ? opts.sandboxUuid || (await getBoltSandboxSession()) : null;
+    const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
+    const res = await fetch(endpoints.cancellationFeeUrl(rideId), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || `Cancellation fee HTTP ${res.status}`);
+    return { success: true, ...data };
+  }
+}
+
+export async function cancelBoltRide(rideId, reason = 'cancelled_by_reseller', opts = {}) {
+  try {
+    return await callBoltProxy('cancel', { rideId, reason }, opts);
+  } catch (proxyErr) {
+    const config = await getBoltConfig();
+    if (!config.clientId || !config.clientSecret) throw proxyErr;
+    const token = await getBoltAccessToken();
+    const isSandbox = (opts.environment || config.environment) !== 'production';
+    const sandboxUuid = isSandbox ? opts.sandboxUuid || (await getBoltSandboxSession()) : null;
+    const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
+    const res = await fetch(endpoints.cancelUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ride_id: Number(rideId), reason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { success: res.ok, status: res.status, boltErrorCode: data.message || null, data };
+  }
+}
+
+export async function getBoltRideReceipt(rideId, opts = {}) {
+  try {
+    return await callBoltProxy('receipt', { rideId }, opts);
+  } catch (proxyErr) {
+    const config = await getBoltConfig();
+    if (!config.clientId || !config.clientSecret) throw proxyErr;
+    const token = await getBoltAccessToken();
+    const isSandbox = (opts.environment || config.environment) !== 'production';
+    const sandboxUuid = isSandbox ? opts.sandboxUuid || (await getBoltSandboxSession()) : null;
+    const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
+    const res = await fetch(endpoints.receiptUrl(rideId), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || `Receipt HTTP ${res.status}`);
+    return { success: true, ...data };
+  }
+}
+
+export async function advanceBoltSandboxState(rideId, nextState = 'ARRIVED_AT_CLIENT') {
+  try {
+    return await callBoltProxy('advance_state', { rideId, nextState }, { environment: 'sandbox' });
+  } catch {
+    const token = await getBoltAccessToken();
+    const sandboxUuid = await getBoltSandboxSession();
+    const endpoints = getBoltEndpoints(true, sandboxUuid);
+    const res = await fetch(endpoints.controlStateUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ride_id: Number(rideId), ride_state: nextState }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { success: res.ok, status: res.status, nextState, data };
+  }
+}
+
+/**
+ * Standard simulated fallback riders (used ONLY in Sandbox/offline simulation)
  */
 export const SAMPLE_BOLT_RIDERS = [
   {
@@ -376,7 +677,7 @@ export const SAMPLE_BOLT_RIDERS = [
     trips: 1420,
     vehicle: 'Bajaj Boxer 150 (Red)',
     plate: 'ABJ-492-KW',
-    avatar: '🛵',
+    avatar: '🏍️',
   },
   {
     id: 'bolt-rider-02',
@@ -386,162 +687,170 @@ export const SAMPLE_BOLT_RIDERS = [
     trips: 980,
     vehicle: 'TVS HLX Plus 125 (Blue)',
     plate: 'ABJ-813-TR',
-    avatar: '🛵',
-  },
-  {
-    id: 'bolt-rider-03',
-    name: 'Babajide Alabi',
-    phone: '+234 902 334 8871',
-    rating: '4.88',
-    trips: 2150,
-    vehicle: 'Honda Ace 125 (Black)',
-    plate: 'LAG-304-KU',
-    avatar: '🛵',
+    avatar: '🏍️',
   },
 ];
 
 /**
- * UNIFIED COURIER DISPATCH FOR ORDERS
- * Calls live Bolt API, extracts real rider & vehicle info, with graceful local fallback.
+ * UNIFIED LIVE BOLT MOTORBIKE DISPATCH FOR ORDERS
+ * - In Production: dispatches real Bolt Send Motorbike (never passenger taxi, never fake fallback!).
+ *   Returns real SEARCHING state immediately so mobile/App.js polls live details + GPS until assigned & completed.
+ * - In Sandbox: uses Bolt Sandbox with fallback simulator if offline.
  */
 export async function requestBoltDelivery({
   orderId,
   stops = [],
   storeLocation,
   deliveryLocation,
-  customerName = 'Valued Customer',
+  customerName = 'GETIT Customer',
   customerPhone = '+2348032941194',
-  deliveryNote = 'GETIT Abuja Delivery',
+  shopName = '',
+  shopPhone = '',
+  deliveryNote = '',
+  deliveryMode = 'motorbike_first',
 }) {
-  try {
-    const config = await getBoltConfig();
+  const config = await getBoltConfig();
+  const isProdTarget = config.environment === 'production';
 
-    if (config.isLiveActive) {
-      console.log(`[Bolt Dispatch] Initiating Live Bolt Dispatch for Order ${orderId}...`);
+  const routeStops = buildBoltRouteStops(stops, storeLocation, deliveryLocation);
+  const formattedCustomerPhone = normalizeE164Phone(customerPhone, '+2348032941194');
+  const formattedShopPhone = shopPhone ? normalizeE164Phone(shopPhone, '') : '';
 
-      // 1. Build route stops
-      const routeStops = stops && stops.length >= 2
-        ? stops
-        : [
-            storeLocation || { latitude: 9.0882, longitude: 7.4933 },
-            deliveryLocation || { latitude: 9.0820, longitude: 7.4850 },
-          ];
+  const noteParts = [
+    `GETIT Delivery #${orderId}`,
+    shopName ? `PICKUP: ${shopName}${formattedShopPhone ? ` (${formattedShopPhone})` : ''}` : null,
+    `DROPOFF: ${customerName} (${formattedCustomerPhone})`,
+    deliveryNote ? `Note: ${deliveryNote}` : null,
+  ].filter(Boolean);
+  const noteToDriver = noteParts.join(' | ').slice(0, 500);
 
-      // 2. Try unified GETIT server proxy first (always synced with Vercel Bolt env & keys)
+  let lastErrorMessage = '';
+
+  if (config.isLiveActive) {
+    try {
+      let est = null;
+      let booked = null;
       let details = null;
-      let isSandbox = config.environment !== 'production';
-      let estEtaSec = 300;
-      try {
-        const callProxy = async (body) => {
-          const r = await fetch(BOLT_PROXY_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ environment: config.environment || 'sandbox', ...body }),
-          });
-          const d = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(d.error || `Proxy HTTP ${r.status}`);
-          return d;
-        };
+      let usedProxy = false;
 
-        const est = await callProxy({ action: 'estimate', stops: routeStops });
-        if (est.fareId) {
-          estEtaSec = est.etaSeconds || 300;
-          const booked = await callProxy({
-            action: 'create',
+      // 1. Try unified GETIT Vercel proxy first
+      try {
+        est = await callBoltProxy('estimate', {
+          stops: routeStops,
+          deliveryMode,
+        });
+        if (est?.fareId) {
+          booked = await callBoltProxy('create', {
             fareId: est.fareId,
             sandboxUuid: est.sandboxUuid,
             customerName,
-            customerPhone,
-            stops: routeStops,
-            note: `GETIT Order ${orderId} - ${deliveryNote}`,
+            customerPhone: formattedCustomerPhone,
+            stops: est.effectiveStops || routeStops,
+            note: noteToDriver,
           });
-          isSandbox = Boolean(booked.isSandbox);
-          details = await callProxy({
-            action: 'details',
+          details = await callBoltProxy('details', {
             rideId: booked.rideId,
             sandboxUuid: booked.sandboxUuid || est.sandboxUuid,
           });
+          usedProxy = true;
         }
       } catch (proxyErr) {
-        console.warn('[Bolt Dispatch] Proxy notice, falling back to direct Bolt call:', proxyErr.message);
-      }
-
-      // 3. Direct Bolt OAuth fallback if proxy unreachable and local credentials exist
-      if (!details && config.clientId && config.clientSecret) {
-        const est = await estimateBoltRide({ stops: routeStops });
-        if (est.fareId) {
-          estEtaSec = est.etaSeconds || 300;
-          const booked = await createBoltRide({
-            fareId: est.fareId,
-            customerName,
-            customerPhone,
-            stops: routeStops,
-            note: `GETIT Order ${orderId} - ${deliveryNote}`,
-          });
-          isSandbox = Boolean(booked.isSandbox);
-          details = await getBoltRideDetails(booked.rideId);
+        lastErrorMessage = proxyErr?.message || String(proxyErr);
+        console.warn('[Bolt Dispatch] Proxy error:', lastErrorMessage);
+        // If proxy explicitly returned a Bolt business error (e.g. 409 no motorbike available, 400 invalid stops/phone),
+        // do NOT mask it by retrying with direct fallback if it's a definitive Bolt availability error
+        if (proxyErr?.status === 409 || proxyErr?.status === 400 || proxyErr?.status === 422) {
+          throw proxyErr;
         }
       }
 
-      if (details && details.ride_id) {
-        const v = details.vehicle || {};
-        const riderName = v.driver_name || 'Seyf Driver (Bolt)';
-        const riderPhone = v.driver_phone || '+234 803 000 1234';
-        const carDesc = [v.car_make, v.car_model].filter(Boolean).join(' ') || 'Bajaj Boxer 150 (Red)';
-        const plate = v.car_reg_number || 'ABJ-492-KW';
-        const etaMin = Math.round((details.eta_to_client || estEtaSec || 300) / 60);
+      // 2. Direct Bolt OAuth fallback only if proxy was unreachable and local credentials exist
+      if (!usedProxy && config.clientId && config.clientSecret) {
+        est = await estimateBoltRide({ stops: routeStops, deliveryMode });
+        if (est?.fareId) {
+          booked = await createBoltRide({
+            fareId: est.fareId,
+            customerName,
+            customerPhone: formattedCustomerPhone,
+            stops: est.effectiveStops || routeStops,
+            note: noteToDriver,
+          });
+          details = await getBoltRideDetails(booked.rideId, {
+            sandboxUuid: booked.sandboxUuid || est.sandboxUuid,
+          });
+        }
+      }
+
+      if (booked?.rideId) {
+        const parsed = parseBoltDetails(details || { ride_id: booked.rideId, state: 'SEARCHING' }, {
+          vehicleOptionName: est?.vehicleOptionName || 'Send Motorbike',
+          isSandbox: Boolean(booked.isSandbox),
+        });
+
+        const estEtaMin =
+          parsed.etaMinutes || (est?.etaSeconds ? Math.max(1, Math.round(Number(est.etaSeconds) / 60)) : null);
 
         return {
           success: true,
           provider: 'bolt-api',
-          boltOrderId: `BOLT-${details.ride_id}`,
-          rideId: details.ride_id,
-          trackingCode: `BOLT-${details.ride_id}`,
-          status: details.state || 'RIDER_ASSIGNED',
-          trackingUrl: details.tracking_url,
-          isSandbox,
-          etaMinutes: etaMin,
-          rider: {
-            id: `bolt-${details.ride_id}`,
-            name: riderName,
-            phone: riderPhone,
-            rating: '4.95',
-            trips: 1200,
-            vehicle: carDesc,
-            plate: plate,
-            avatar: '🛵',
-            driverPicture: v.driver_picture || null,
-          },
+          boltOrderId: `BOLT-${booked.rideId}`,
+          rideId: booked.rideId,
+          trackingCode: `BOLT-${booked.rideId}`,
+          boltState: parsed.boltState,
+          status: parsed.boltState,
+          hasRealDriver: parsed.hasRealDriver,
+          isSearchingDriver: parsed.isSearchingDriver,
+          isCancellable: parsed.isCancellable,
+          isTerminal: parsed.isTerminal,
+          trackingUrl: parsed.trackingUrl,
+          sandboxUuid: booked.sandboxUuid || est?.sandboxUuid || null,
+          isSandbox: Boolean(booked.isSandbox),
+          vehicleOptionName: est?.vehicleOptionName || 'Send Motorbike',
+          vehicleOptionType: est?.vehicleOptionType || 'delivery_motorbike',
+          estimatedPrice: est?.price?.amount || null,
+          etaMinutes: estEtaMin,
+          rider: parsed.rider,
+          effectiveStops: est?.effectiveStops || routeStops,
           currentLocation: {
-            latitude: Number(storeLocation?.latitude || 9.0882) + 0.002,
-            longitude: Number(storeLocation?.longitude || 7.4933) + 0.002,
+            latitude: Number(routeStops[0].lat),
+            longitude: Number(routeStops[0].lng),
           },
         };
       }
+    } catch (err) {
+      lastErrorMessage = err?.message || 'Bolt live dispatch failed';
+      console.warn('[Bolt Dispatch] Live dispatch error:', lastErrorMessage);
     }
-  } catch (err) {
-    console.warn('[Bolt Dispatch] Live Bolt dispatch failed, falling back to simulated fleet:', err.message);
   }
 
-  // --- SIMULATED IN-APP FLEET FALLBACK ---
+  // In PRODUCTION mode, NEVER silently pretend a fake rider was dispatched!
+  if (isProdTarget) {
+    return {
+      success: false,
+      provider: 'bolt-api-error',
+      isSandbox: false,
+      error: lastErrorMessage || 'Could not book a live Bolt Motorbike right now. Please tap Retry.',
+    };
+  }
+
+  // Sandbox/offline simulation fallback only when explicitly in sandbox mode
   const assignedRider = SAMPLE_BOLT_RIDERS[Math.floor(Math.random() * SAMPLE_BOLT_RIDERS.length)];
   const trackingCode = `BOLT-${Math.floor(100000 + Math.random() * 900000)}`;
-  const sLat = Number(storeLocation?.latitude) || 9.0882;
-  const sLng = Number(storeLocation?.longitude) || 7.4933;
-
   return {
     success: true,
     provider: 'bolt-simulator',
     boltOrderId: trackingCode,
     trackingCode,
+    boltState: 'DRIVER_ON_ROUTE_TO_CLIENT',
     status: 'RIDER_ASSIGNED',
+    hasRealDriver: false,
+    isSearchingDriver: false,
+    isSandbox: true,
     rider: assignedRider,
     etaMinutes: 12,
     currentLocation: {
-      latitude: sLat + (Math.random() - 0.5) * 0.004,
-      longitude: sLng + (Math.random() - 0.5) * 0.004,
+      latitude: Number(routeStops[0].lat),
+      longitude: Number(routeStops[0].lng),
     },
-    pickupEta: '4 mins',
-    destinationEta: '12 mins',
   };
 }

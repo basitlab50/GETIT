@@ -4,10 +4,10 @@
  * =========================================================================
  * Routes browser calls through Vercel Serverless Proxy (`/api/bolt`) to avoid
  * browser CORS blocks and keep BOLT_CLIENT_ID / BOLT_CLIENT_SECRET secure on
- * the server. Falls back to direct fetch when executed outside a browser (Node).
+ * the server. Strictly prioritizes Bolt Send Motorbike (`delivery_motorbike`).
  */
 
-const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config';
+const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config_v2';
 const REVOKED_LEGACY_CLIENT_ID = 'zPYgwSQ-6ddTAle-2-nOH';
 
 const DEFAULT_BOLT_CLIENT_ID =
@@ -15,12 +15,12 @@ const DEFAULT_BOLT_CLIENT_ID =
 const DEFAULT_BOLT_CLIENT_SECRET =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BOLT_CLIENT_SECRET) || '';
 const DEFAULT_BOLT_ENV =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BOLT_ENVIRONMENT) || 'sandbox';
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BOLT_ENVIRONMENT) || 'production';
 
 export const DEFAULT_BOLT_CONFIG = {
   clientId: DEFAULT_BOLT_CLIENT_ID,
   clientSecret: DEFAULT_BOLT_CLIENT_SECRET,
-  environment: DEFAULT_BOLT_ENV, // 'sandbox' | 'production'
+  environment: DEFAULT_BOLT_ENV, // 'production' | 'sandbox'
   isLiveActive: true,
 };
 
@@ -76,7 +76,7 @@ async function callBoltProxy(action, payload = {}) {
   const config = getBoltConfig();
   const body = {
     action,
-    environment: config.environment || 'sandbox',
+    environment: config.environment || 'production',
     sandboxUuid: cachedSandboxUuid || undefined,
     ...(config.clientId ? { clientId: config.clientId } : {}),
     ...(config.clientSecret ? { clientSecret: config.clientSecret } : {}),
@@ -156,9 +156,7 @@ export async function getBoltSandboxSession() {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      features: { webhooks: { enabled: false } },
-    }),
+    body: JSON.stringify({ features: { webhooks: { enabled: false } } }),
   });
 
   if (!res.ok) {
@@ -171,235 +169,42 @@ export async function getBoltSandboxSession() {
   return cachedSandboxUuid;
 }
 
-function getBoltEndpoints(isSandbox, sandboxUuid) {
-  if (isSandbox) {
-    const uuidParam = `uuid=${sandboxUuid}`;
-    return {
-      estimationUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v2/sandbox/rides/estimations?${uuidParam}`,
-      createUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/create?${uuidParam}`,
-      detailsUrl: (rideId) =>
-        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/details?${uuidParam}&ride_id=${rideId}`,
-      locationUrl: (rideId) =>
-        `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/location?${uuidParam}&ride_id=${rideId}`,
-      controlStateUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/control/state?${uuidParam}`,
-      cancelUrl: `https://node.bolt.eu/ride-booker-api-sandbox/reseller/v1/sandbox/rides/cancel?${uuidParam}`,
-    };
-  }
-  return {
-    estimationUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v2/rides/estimations',
-    createUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v1/rides/create',
-    detailsUrl: (rideId) => `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/details?ride_id=${rideId}`,
-    locationUrl: (rideId) => `https://node.bolt.eu/ride-booker-api/reseller/v1/rides/location?ride_id=${rideId}`,
-    cancelUrl: 'https://node.bolt.eu/ride-booker-api/reseller/v1/rides/cancel',
-  };
-}
-
-export async function estimateBoltRide({ stops, paymentMethods = ['business'] }) {
-  if (isBrowserRuntime()) {
-    return callBoltProxy('estimate', { stops, paymentMethods });
-  }
-
-  const config = getBoltConfig();
-  const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
-  const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
-  const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
-
-  const effectiveStops = isSandbox
-    ? [
-        { lat: 59.424163, lng: 24.747337 },
-        { lat: 59.433827, lng: 24.744215 },
-      ]
-    : stops.map((s) => ({
-        lat: Number(s.latitude || s.lat),
-        lng: Number(s.longitude || s.lng),
-      }));
-
-  const res = await fetch(endpoints.estimationUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      stops: effectiveStops,
-      payment_methods: paymentMethods,
-    }),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`Bolt Estimation Error (${res.status}): ${data.message || JSON.stringify(data)}`);
-  }
-
-  const category = data.categories?.[0];
-  const estimation = category?.estimations?.[0];
-
-  return {
-    success: true,
-    fareId: estimation?.fare_id,
-    etaSeconds: estimation?.eta,
-    price: estimation?.price,
-    vehicleCategory: category?.vehicle_category,
-    effectiveStops,
-  };
+export async function estimateBoltRide({ stops, paymentMethods = ['business'], deliveryMode = 'motorbike_first' }) {
+  return callBoltProxy('estimate', { stops, paymentMethods, deliveryMode });
 }
 
 export async function createBoltRide({
   fareId,
-  customerName = 'Valued Customer',
+  customerName = 'GETIT Customer',
   customerPhone = '+2348032941194',
   stops,
-  note = 'GETIT Abuja Delivery',
+  note = 'GETIT Abuja Motorbike Delivery',
 }) {
-  if (isBrowserRuntime()) {
-    return callBoltProxy('create', { fareId, customerName, customerPhone, stops, note });
-  }
-
-  const config = getBoltConfig();
-  const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
-  const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
-  const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
-
-  const effectiveStops = isSandbox
-    ? [
-        { lat: 59.424163, lng: 24.747337 },
-        { lat: 59.433827, lng: 24.744215 },
-      ]
-    : stops.map((s) => ({
-        lat: Number(s.latitude || s.lat),
-        lng: Number(s.longitude || s.lng),
-      }));
-
-  const res = await fetch(endpoints.createUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      fare_id: fareId,
-      user: {
-        name: customerName,
-        phone: customerPhone,
-      },
-      stops: effectiveStops,
-      note_to_driver: note,
-    }),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`Bolt Create Ride Error (${res.status}): ${data.message || JSON.stringify(data)}`);
-  }
-
-  if (isSandbox && endpoints.controlStateUrl) {
-    try {
-      await fetch(endpoints.controlStateUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ride_id: data.ride_id,
-          ride_state: 'DRIVER_ON_ROUTE_TO_CLIENT',
-        }),
-      });
-    } catch {}
-  }
-
-  return {
-    success: true,
-    rideId: data.ride_id,
-    sandboxUuid,
-    isSandbox,
-  };
+  return callBoltProxy('create', { fareId, customerName, customerPhone, stops, note });
 }
 
 export async function getBoltRideDetails(rideId) {
-  if (isBrowserRuntime()) {
-    return callBoltProxy('details', { rideId });
-  }
+  return callBoltProxy('details', { rideId });
+}
 
-  const config = getBoltConfig();
-  const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
-  const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
-  const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
+export async function getBoltRideLocation(rideId) {
+  return callBoltProxy('location', { rideId });
+}
 
-  const res = await fetch(endpoints.detailsUrl(rideId), {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+export async function getBoltCancellationFee(rideId) {
+  return callBoltProxy('cancellation_fee', { rideId });
+}
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(`Bolt Details Error (${res.status}): ${data.message || JSON.stringify(data)}`);
-  }
-
-  return data;
+export async function getBoltRideReceipt(rideId) {
+  return callBoltProxy('receipt', { rideId });
 }
 
 export async function advanceBoltSandboxState(rideId, nextState = 'ARRIVED_AT_CLIENT') {
-  if (isBrowserRuntime()) {
-    return callBoltProxy('advance_state', { rideId, nextState });
-  }
-
-  const token = await getBoltAccessToken();
-  const sandboxUuid = await getBoltSandboxSession();
-  const endpoints = getBoltEndpoints(true, sandboxUuid);
-
-  const res = await fetch(endpoints.controlStateUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      ride_id: Number(rideId),
-      ride_state: nextState,
-    }),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  return {
-    success: res.ok,
-    status: res.status,
-    nextState,
-    data,
-  };
+  return callBoltProxy('advance_state', { rideId, nextState, environment: 'sandbox' });
 }
 
 export async function cancelBoltRide(rideId, reason = 'cancelled_by_reseller') {
-  if (isBrowserRuntime()) {
-    return callBoltProxy('cancel', { rideId, reason });
-  }
-
-  const config = getBoltConfig();
-  const token = await getBoltAccessToken();
-  const isSandbox = config.environment === 'sandbox';
-  const sandboxUuid = isSandbox ? await getBoltSandboxSession() : null;
-  const endpoints = getBoltEndpoints(isSandbox, sandboxUuid);
-
-  const res = await fetch(endpoints.cancelUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      ride_id: Number(rideId),
-      reason,
-    }),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  return {
-    success: res.ok,
-    status: res.status,
-    data,
-  };
+  return callBoltProxy('cancel', { rideId, reason });
 }
 
 export const SAMPLE_BOLT_RIDERS = [
@@ -411,7 +216,7 @@ export const SAMPLE_BOLT_RIDERS = [
     trips: 1420,
     vehicle: 'Bajaj Boxer 150 (Red)',
     plate: 'ABJ-492-KW',
-    avatar: '🛵',
+    avatar: '🏍️',
   },
   {
     id: 'bolt-rider-02',
@@ -421,7 +226,7 @@ export const SAMPLE_BOLT_RIDERS = [
     trips: 980,
     vehicle: 'TVS HLX Plus 125 (Blue)',
     plate: 'ABJ-813-TR',
-    avatar: '🛵',
+    avatar: '🏍️',
   },
 ];
 
@@ -430,71 +235,97 @@ export async function requestBoltDelivery({
   stops = [],
   storeLocation,
   deliveryLocation,
-  customerName = 'Valued Customer',
+  customerName = 'GETIT Customer',
   customerPhone = '+2348032941194',
-  deliveryNote = 'GETIT Abuja Delivery',
+  deliveryNote = 'GETIT Abuja Motorbike Delivery',
+  deliveryMode = 'motorbike_first',
 }) {
-  try {
-    const config = getBoltConfig();
+  const config = getBoltConfig();
+  const isProdTarget = config.environment === 'production';
 
-    if (config.isLiveActive && (isBrowserRuntime() || (config.clientId && config.clientSecret))) {
+  try {
+    if (config.isLiveActive) {
       const routeStops =
         stops && stops.length >= 2
           ? stops
           : [
-              storeLocation || { latitude: 9.0882, longitude: 7.4933 },
-              deliveryLocation || { latitude: 9.082, longitude: 7.485 },
+              storeLocation || { latitude: 9.0765, longitude: 7.482 },
+              deliveryLocation || { latitude: 9.0882, longitude: 7.4933 },
             ];
 
-      const est = await estimateBoltRide({ stops: routeStops });
+      const est = await estimateBoltRide({ stops: routeStops, deliveryMode });
 
       if (est.fareId) {
         const booked = await createBoltRide({
           fareId: est.fareId,
           customerName,
           customerPhone,
-          stops: routeStops,
+          stops: est.effectiveStops || routeStops,
           note: `GETIT Order ${orderId} - ${deliveryNote}`,
         });
 
         const details = await getBoltRideDetails(booked.rideId);
-        const v = details.vehicle || {};
-        const riderName = v.driver_name || 'Seyf Driver (Bolt)';
-        const riderPhone = v.driver_phone || '+234 803 000 1234';
-        const carDesc = [v.car_make, v.car_model].filter(Boolean).join(' ') || 'Bajaj Boxer 150 (Red)';
-        const plate = v.car_reg_number || 'ABJ-492-KW';
-        const etaMin = Math.round((details.eta_to_client || est.etaSeconds || 300) / 60);
+        const v = details.vehicle || null;
+        const hasRealDriver = Boolean(v && (v.driver_name || v.driver_phone || v.car_reg_number));
+        const etaMin =
+          details.eta_to_client != null
+            ? Math.max(1, Math.round(details.eta_to_client / 60))
+            : est.etaSeconds
+              ? Math.max(1, Math.round(est.etaSeconds / 60))
+              : null;
 
         return {
           success: true,
           provider: 'bolt-api',
-          boltOrderId: `BOLT-${details.ride_id}`,
-          rideId: details.ride_id,
-          trackingCode: `BOLT-${details.ride_id}`,
-          status: details.state || 'RIDER_ASSIGNED',
-          trackingUrl: details.tracking_url,
-          isSandbox: booked.isSandbox,
+          boltOrderId: `BOLT-${details.ride_id || booked.rideId}`,
+          rideId: details.ride_id || booked.rideId,
+          trackingCode: `BOLT-${details.ride_id || booked.rideId}`,
+          boltState: details.state || 'SEARCHING',
+          status: details.state || 'SEARCHING',
+          hasRealDriver,
+          isSearchingDriver: !hasRealDriver,
+          trackingUrl: details.tracking_url || null,
+          isSandbox: Boolean(booked.isSandbox),
+          vehicleOptionName: est.vehicleOptionName || 'Send Motorbike',
+          estimatedPrice: est.price?.amount || null,
           etaMinutes: etaMin,
-          rider: {
-            id: `bolt-${details.ride_id}`,
-            name: riderName,
-            phone: riderPhone,
-            rating: '4.95',
-            trips: 1200,
-            vehicle: carDesc,
-            plate: plate,
-            avatar: '🛵',
-            driverPicture: v.driver_picture || null,
-          },
+          rider: hasRealDriver
+            ? {
+                id: `bolt-${details.ride_id}`,
+                name: v.driver_name || 'Bolt Rider',
+                phone: v.driver_phone || null,
+                rating: '4.95',
+                vehicle: [v.car_make, v.car_model].filter(Boolean).join(' ') || est.vehicleOptionName || 'Send Motorbike',
+                plate: v.car_reg_number || null,
+                avatar: '🏍️',
+                driverPicture: v.driver_picture || null,
+              }
+            : {
+                id: `bolt-searching-${booked.rideId}`,
+                name: 'Searching for Bolt Motorbike...',
+                phone: null,
+                vehicle: est.vehicleOptionName || 'Send Motorbike',
+                plate: null,
+                avatar: '🏍️',
+                driverPicture: null,
+              },
           currentLocation: {
-            latitude: Number(storeLocation?.latitude || 9.0882) + 0.002,
-            longitude: Number(storeLocation?.longitude || 7.4933) + 0.002,
+            latitude: Number(storeLocation?.latitude || 9.0765),
+            longitude: Number(storeLocation?.longitude || 7.482),
           },
         };
       }
     }
   } catch (err) {
-    console.warn('[Bolt Web Dispatch] Live Bolt dispatch failed, falling back to simulated fleet:', err.message);
+    console.warn('[Bolt Web Dispatch] Live Bolt dispatch error:', err.message);
+    if (isProdTarget) {
+      return {
+        success: false,
+        provider: 'bolt-api-error',
+        isSandbox: false,
+        error: err.message,
+      };
+    }
   }
 
   const assignedRider = SAMPLE_BOLT_RIDERS[0];
@@ -506,6 +337,7 @@ export async function requestBoltDelivery({
     boltOrderId: trackingCode,
     trackingCode,
     status: 'RIDER_ASSIGNED',
+    isSandbox: true,
     rider: assignedRider,
     etaMinutes: 12,
     currentLocation: {
