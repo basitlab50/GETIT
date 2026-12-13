@@ -6699,26 +6699,34 @@ export default function App() {
   const multiStopFeePerShop = 700;
 
   // Determine active live Bolt tier based on customer's checkout choice (defaults strictly to Send Motorbike)
+  // Strictly guard against non-NGN / sandbox fares (< ₦500 can NEVER be a real Abuja delivery fare!)
+  const isValidLiveNgnTier = (tier) =>
+    Boolean(
+      tier &&
+      Number(tier.customerPrice) >= 500 &&
+      (!tier.currencyCode || String(tier.currencyCode).toUpperCase() === 'NGN')
+    );
+
   const activeBoltQuoteTier =
-    liveBoltQuote?.success
+    liveBoltQuote?.success && !liveBoltQuote?.isSandbox
       ? selectedBoltCheckoutVehicle === 'parcelCar'
-        ? liveBoltQuote.parcelCar || liveBoltQuote.motorbike || null
+        ? (isValidLiveNgnTier(liveBoltQuote.parcelCar) ? liveBoltQuote.parcelCar : isValidLiveNgnTier(liveBoltQuote.motorbike) ? liveBoltQuote.motorbike : null)
         : selectedBoltCheckoutVehicle === 'passengerCar'
-          ? liveBoltQuote.passengerCar || liveBoltQuote.parcelCar || liveBoltQuote.motorbike || null
-          : liveBoltQuote.motorbike || null
+          ? (isValidLiveNgnTier(liveBoltQuote.passengerCar) ? liveBoltQuote.passengerCar : isValidLiveNgnTier(liveBoltQuote.parcelCar) ? liveBoltQuote.parcelCar : isValidLiveNgnTier(liveBoltQuote.motorbike) ? liveBoltQuote.motorbike : null)
+          : (isValidLiveNgnTier(liveBoltQuote.motorbike) ? liveBoltQuote.motorbike : null)
       : null;
 
   const hasLiveBoltPrice =
     cart.length > 0 &&
     selectedDeliveryTier === 'bolt' &&
-    Boolean(activeBoltQuoteTier?.customerPrice && activeBoltQuoteTier.customerPrice > 0);
+    isValidLiveNgnTier(activeBoltQuoteTier);
 
-  // Price shown on the Bolt Express option card (always reflects real Bolt live price when available)
+  // Price shown on the Bolt Express option card (always reflects real Bolt live NGN price when available)
   const boltCardDisplayTier =
     activeBoltQuoteTier ||
-    liveBoltQuote?.motorbike ||
-    liveBoltQuote?.parcelCar ||
-    liveBoltQuote?.passengerCar ||
+    (isValidLiveNgnTier(liveBoltQuote?.motorbike) ? liveBoltQuote.motorbike : null) ||
+    (isValidLiveNgnTier(liveBoltQuote?.parcelCar) ? liveBoltQuote.parcelCar : null) ||
+    (isValidLiveNgnTier(liveBoltQuote?.passengerCar) ? liveBoltQuote.passengerCar : null) ||
     null;
   const boltCardDisplayPrice =
     boltCardDisplayTier?.customerPrice ||
@@ -11193,8 +11201,12 @@ Support: help@getit.ng | Abuja, Nigeria`;
       const fb = boltRes.fallbackOffer;
       const markupPct = Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 20.0);
       const rawAmt = Number(fb.rawAmount) || 0;
+      const fbCurr = String(fb.currencyCode || fb.price?.currency_code || '').toUpperCase();
       const paidFee = Number(ordObj?.paidDeliveryFee ?? ordObj?.deliveryFee ?? 1200);
-      const updatedCustomerFee = rawAmt > 0 ? Math.round(rawAmt * (1 + markupPct / 100)) : paidFee;
+      const updatedCustomerFee =
+        rawAmt >= 300 && (!fbCurr || fbCurr === 'NGN')
+          ? Math.round(rawAmt * (1 + markupPct / 100))
+          : paidFee;
       const priceDiff = updatedCustomerFee - paidFee;
       const isPassengerCar = fb.tier === 'passengerCar' || Boolean(fb.isPassengerCar);
       const vehicleLabel = isPassengerCar
@@ -12584,7 +12596,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
     let multiGetitExtraMargin = alt.getitExtraDeliveryMargin;
     let isMultiStoreLiveBolt = false;
 
-    if (multiQ && !multiQ.loading && Number(multiQ.liveCustomerFee) > 0) {
+    if (multiQ && !multiQ.loading && Number(multiQ.liveCustomerFee) >= 500) {
       multiStoreTotalDeliveryFee = Number(multiQ.liveCustomerFee);
       multiStoreExtraDeliveryFee = multiStoreTotalDeliveryFee - paidDelivery; // positive = top-up, negative = wallet refund!
       multiStoreNetDiff = alt.itemPriceDiff + multiStoreExtraDeliveryFee;
@@ -12599,7 +12611,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
     let fullOrderNetDiff = alt.fullOrderNetDiff;
     let isFullOrderLiveBolt = false;
 
-    if (fullQ && !fullQ.loading && Number(fullQ.liveCustomerFee) > 0) {
+    if (fullQ && !fullQ.loading && Number(fullQ.liveCustomerFee) >= 500) {
       fullOrderTotalDeliveryFee = Number(fullQ.liveCustomerFee);
       fullOrderExtraDeliveryFee = fullOrderTotalDeliveryFee - paidDelivery; // positive = farther shop, negative = closer shop refund!
       fullOrderNetDiff = alt.fullOrderNetDiff + fullOrderExtraDeliveryFee;

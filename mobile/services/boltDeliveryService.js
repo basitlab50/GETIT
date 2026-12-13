@@ -14,7 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
  *   fee check, ride cancellation, and final receipt fetch.
  */
 
-const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config_v2';
+const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config_v3';
 const REVOKED_LEGACY_CLIENT_ID = 'zPYgwSQ-6ddTAle-2-nOH';
 const BOLT_PROXY_URL =
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_PROXY_URL) ||
@@ -24,8 +24,9 @@ const DEFAULT_BOLT_CLIENT_ID =
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_ID) || '';
 const DEFAULT_BOLT_CLIENT_SECRET =
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_CLIENT_SECRET) || '';
-const DEFAULT_BOLT_ENV =
-  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_BOLT_ENVIRONMENT) || 'production';
+// Always default live mobile dispatch & pricing to Bolt Production Abuja NGN
+// (never let a stale Metro-cached EXPO_PUBLIC_BOLT_ENVIRONMENT=sandbox inject EUR sandbox fares!)
+const DEFAULT_BOLT_ENV = 'production';
 
 export const DEFAULT_BOLT_CONFIG = {
   clientId: DEFAULT_BOLT_CLIENT_ID,
@@ -168,6 +169,7 @@ function pickAvailableEstimation(cat) {
 function formatTierOption(cat, est, tier) {
   if (!cat || !est?.fare_id) return null;
   const rawAmount = extractNumericPrice(est.price);
+  const currencyCode = String(est.price?.currency_code || est.price?.currency || '').toUpperCase() || null;
   const etaSeconds = est.eta !== null && est.eta !== undefined ? Number(est.eta) : null;
   return {
     tier,
@@ -176,6 +178,7 @@ function formatTierOption(cat, est, tier) {
     etaMinutes: etaSeconds !== null ? Math.max(1, Math.round(etaSeconds / 60)) : null,
     price: est.price || null,
     rawAmount,
+    currencyCode,
     formattedPrice: est.price?.amount || (rawAmount ? `₦${rawAmount.toLocaleString()}` : null),
     vehicleCategory: cat.vehicle_category,
     vehicleOptionType: cat.vehicle_option?.type || cat.vehicle_category,
@@ -229,13 +232,19 @@ function buildTierOptions(categories, { isSandbox } = {}) {
   return { motorbike, parcelCar, passengerCar: passengerCar || anyOtherCar };
 }
 
-function applyMarkupToTierOption(tierOpt, markupPct = 20) {
+function applyMarkupToTierOption(tierOpt, markupPct = 20, { isSandbox = false } = {}) {
   if (!tierOpt) return null;
+  const currencyCode = String(tierOpt.currencyCode || tierOpt.price?.currency_code || tierOpt.price?.currency || '').toUpperCase();
   const raw = Number(tierOpt.rawAmount) || extractNumericPrice(tierOpt.price) || 0;
+  // Strictly reject non-NGN (e.g. EUR €12.50 sandbox fares) or impossible Naira amounts (< ₦300)
+  if (isSandbox || (currencyCode && currencyCode !== 'NGN') || raw < 300) {
+    return null;
+  }
   const pct = Number.isFinite(Number(markupPct)) ? Number(markupPct) : 20;
-  const customerPrice = raw > 0 ? Math.round(raw * (1 + pct / 100)) : null;
+  const customerPrice = Math.round(raw * (1 + pct / 100));
   return {
     ...tierOpt,
+    currencyCode: currencyCode || 'NGN',
     rawAmount: raw,
     customerPrice,
     markupPct: pct,
@@ -560,10 +569,15 @@ export async function getLiveBoltCheckoutQuote({
   let res = null;
 
   try {
-    res = await callBoltProxy('estimate', {
-      stops: routeStops,
-      deliveryMode: 'quote_all',
-    });
+    // Always request live Production NGN quotes for customer checkout pricing
+    res = await callBoltProxy(
+      'estimate',
+      {
+        stops: routeStops,
+        deliveryMode: 'quote_all',
+      },
+      { environment: 'production' }
+    );
   } catch (proxyErr) {
     const config = await getBoltConfig();
     if (!config.clientId || !config.clientSecret) {
@@ -576,16 +590,25 @@ export async function getLiveBoltCheckoutQuote({
     }
   }
 
+  const isSandboxRes = Boolean(res?.isSandbox);
+  if (isSandboxRes) {
+    return {
+      success: false,
+      isSandbox: true,
+      error: 'Bolt returned a sandbox (EUR) quote instead of live Abuja NGN pricing.',
+    };
+  }
+
   const rawTiers = res?.tierOptions || {};
-  const motorbike = applyMarkupToTierOption(rawTiers.motorbike || null, markupPct);
-  const parcelCar = applyMarkupToTierOption(rawTiers.parcelCar || null, markupPct);
-  const passengerCar = applyMarkupToTierOption(rawTiers.passengerCar || null, markupPct);
+  const motorbike = applyMarkupToTierOption(rawTiers.motorbike || null, markupPct, { isSandbox: isSandboxRes });
+  const parcelCar = applyMarkupToTierOption(rawTiers.parcelCar || null, markupPct, { isSandbox: isSandboxRes });
+  const passengerCar = applyMarkupToTierOption(rawTiers.passengerCar || null, markupPct, { isSandbox: isSandboxRes });
   const recommendedTier = motorbike ? 'motorbike' : parcelCar ? 'parcelCar' : passengerCar ? 'passengerCar' : null;
   const fallbackOffer = !motorbike ? (parcelCar || passengerCar || null) : null;
 
   return {
     success: true,
-    isSandbox: Boolean(res?.isSandbox),
+    isSandbox: false,
     motorbike,
     parcelCar,
     passengerCar,

@@ -7,15 +7,14 @@
  * the server. Strictly prioritizes Bolt Send Motorbike (`delivery_motorbike`).
  */
 
-const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config_v2';
+const BOLT_STORAGE_KEY = 'getit_bolt_gateway_config_v3';
 const REVOKED_LEGACY_CLIENT_ID = 'zPYgwSQ-6ddTAle-2-nOH';
 
 const DEFAULT_BOLT_CLIENT_ID =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BOLT_CLIENT_ID) || '';
 const DEFAULT_BOLT_CLIENT_SECRET =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BOLT_CLIENT_SECRET) || '';
-const DEFAULT_BOLT_ENV =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BOLT_ENVIRONMENT) || 'production';
+const DEFAULT_BOLT_ENV = 'production';
 
 export const DEFAULT_BOLT_CONFIG = {
   clientId: DEFAULT_BOLT_CLIENT_ID,
@@ -174,14 +173,20 @@ export async function estimateBoltRide({ stops, paymentMethods = ['business'], d
 }
 
 export async function getLiveBoltCheckoutQuote({ stops, markupPct = 20 }) {
-  const res = await callBoltProxy('estimate', { stops, deliveryMode: 'quote_all' });
+  const res = await callBoltProxy('estimate', { stops, deliveryMode: 'quote_all', environment: 'production' });
+  if (res?.isSandbox) {
+    return { success: false, isSandbox: true, error: 'Bolt returned sandbox EUR quote instead of live NGN fare.' };
+  }
   const apply = (t) => {
     if (!t) return null;
     const raw = Number(t.rawAmount) || 0;
+    const curr = String(t.currencyCode || t.price?.currency_code || '').toUpperCase();
+    if ((curr && curr !== 'NGN') || raw < 300) return null;
     return {
       ...t,
+      currencyCode: curr || 'NGN',
       rawAmount: raw,
-      customerPrice: raw > 0 ? Math.round(raw * (1 + Number(markupPct || 0) / 100)) : null,
+      customerPrice: Math.round(raw * (1 + Number(markupPct || 0) / 100)),
       markupPct: Number(markupPct || 0),
     };
   };

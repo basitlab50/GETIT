@@ -103,6 +103,7 @@ function pickAvailableEstimation(cat) {
 function formatTierOption(cat, est, tier) {
   if (!cat || !est?.fare_id) return null;
   const rawAmount = extractNumericPrice(est.price);
+  const currencyCode = String(est.price?.currency_code || est.price?.currency || '').toUpperCase() || null;
   const etaSeconds = est.eta !== null && est.eta !== undefined ? Number(est.eta) : null;
   return {
     tier, // 'motorbike' | 'parcelCar' | 'passengerCar'
@@ -111,6 +112,7 @@ function formatTierOption(cat, est, tier) {
     etaMinutes: etaSeconds !== null ? Math.max(1, Math.round(etaSeconds / 60)) : null,
     price: est.price || null,
     rawAmount,
+    currencyCode,
     formattedPrice: est.price?.amount || (rawAmount ? `₦${rawAmount.toLocaleString()}` : null),
     vehicleCategory: cat.vehicle_category,
     vehicleOptionType: cat.vehicle_option?.type || cat.vehicle_category,
@@ -352,12 +354,9 @@ export default async function handler(req, res) {
       payload.clientSecret ||
       ''
     ).trim();
-    const environment = String(
-      payload.environment ||
-      process.env.BOLT_ENVIRONMENT ||
-      process.env.VITE_BOLT_ENVIRONMENT ||
-      'production'
-    ).trim();
+    // Default strictly to 'production' unless caller explicitly requests 'sandbox'
+    // (prevents stale Vercel dashboard VITE_BOLT_ENVIRONMENT=sandbox env vars from hijacking live Abuja orders with EUR sandbox fares!)
+    const environment = String(payload.environment || 'production').trim();
 
     if (!clientId || !clientSecret) {
       return res.status(500).json({
