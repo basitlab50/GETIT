@@ -6,7 +6,9 @@
  *   1. Web browsers (admin.getitng.com) never hit CORS errors.
  *   2. BOLT_CLIENT_ID & BOLT_CLIENT_SECRET stay securely in Vercel Env Vars.
  *   3. Delivery dispatches strictly prioritize Send Motorbike (delivery_motorbike),
- *      falling back only to Bolt Send (delivery) — NEVER passenger taxis.
+ *      supporting live 3-tier checkout quotes (`quote_all`) and explicit customer-approved
+ *      fallback: Tier 1 Send Motorbike -> Tier 2 Bolt Send (Parcel Car) -> Tier 3 Bolt Car
+ *      (Parcel Only — No Passenger, only if BOTH motorbike and Bolt Send car are unavailable).
  */
 
 let cachedToken = null;
@@ -71,6 +73,25 @@ function isBoltSendCarCategory(cat) {
   );
 }
 
+function isStandardPassengerCarCategory(cat) {
+  if (isMotorbikeCategory(cat) || isBoltSendCarCategory(cat)) return false;
+  const optType = String(cat?.vehicle_option?.type || '').toLowerCase();
+  const optName = String(cat?.vehicle_option?.name || '').toLowerCase();
+  const vehCat = String(cat?.vehicle_category || '').toLowerCase();
+  return vehCat === 'standard' || optType === 'standard' || optName === 'bolt';
+}
+
+function extractNumericPrice(priceObj) {
+  if (!priceObj) return null;
+  const maxAmt = Number(priceObj.maximum_amount);
+  if (Number.isFinite(maxAmt) && maxAmt > 0) return Math.round(maxAmt);
+  const minAmt = Number(priceObj.minimum_amount);
+  if (Number.isFinite(minAmt) && minAmt > 0) return Math.round(minAmt);
+  const rawStr = String(priceObj.amount || '').replace(/[^\d.]/g, '');
+  const parsed = parseFloat(rawStr);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+}
+
 function pickAvailableEstimation(cat) {
   const ests = Array.isArray(cat?.estimations) ? cat.estimations : [];
   return (
@@ -79,45 +100,144 @@ function pickAvailableEstimation(cat) {
   );
 }
 
-function selectDeliveryCategory(categories, { isSandbox, deliveryMode = 'motorbike_first', allowPassengerFallback = false } = {}) {
+function formatTierOption(cat, est, tier) {
+  if (!cat || !est?.fare_id) return null;
+  const rawAmount = extractNumericPrice(est.price);
+  const etaSeconds = est.eta !== null && est.eta !== undefined ? Number(est.eta) : null;
+  return {
+    tier, // 'motorbike' | 'parcelCar' | 'passengerCar'
+    fareId: est.fare_id,
+    etaSeconds,
+    etaMinutes: etaSeconds !== null ? Math.max(1, Math.round(etaSeconds / 60)) : null,
+    price: est.price || null,
+    rawAmount,
+    formattedPrice: est.price?.amount || (rawAmount ? `₦${rawAmount.toLocaleString()}` : null),
+    vehicleCategory: cat.vehicle_category,
+    vehicleOptionType: cat.vehicle_option?.type || cat.vehicle_category,
+    vehicleOptionName:
+      cat.vehicle_option?.name ||
+      (tier === 'motorbike' ? 'Send Motorbike' : tier === 'parcelCar' ? 'Bolt Send' : 'Bolt Car'),
+    isPassengerCar: tier === 'passengerCar',
+  };
+}
+
+function buildTierOptions(categories, { isSandbox } = {}) {
   const list = Array.isArray(categories) ? categories : [];
 
-  // Sandbox only exposes mock car categories (comfort/standard)
   if (isSandbox) {
     for (const c of list) {
       const est = pickAvailableEstimation(c) || (c?.estimations || []).find((e) => e?.fare_id);
-      if (est) return { category: c, estimation: est, matchedKind: 'sandbox' };
+      if (est) {
+        const opt = formatTierOption(c, est, 'motorbike');
+        return { motorbike: opt, parcelCar: null, passengerCar: null };
+      }
     }
-    return { category: null, estimation: null, matchedKind: 'none' };
+    return { motorbike: null, parcelCar: null, passengerCar: null };
   }
 
-  // 1. Primary: Send Motorbike (delivery_motorbike) with live available ETA
+  let motorbike = null;
+  let parcelCar = null;
+  let passengerCar = null;
+  let anyOtherCar = null;
+
   for (const c of list) {
-    if (isMotorbikeCategory(c)) {
-      const est = pickAvailableEstimation(c);
-      if (est) return { category: c, estimation: est, matchedKind: 'delivery_motorbike' };
-    }
-  }
+    const est = pickAvailableEstimation(c);
+    if (!est) continue;
 
-  // 2. Secondary (unless motorbike_only): Bolt Send car delivery with live available ETA
-  if (deliveryMode !== 'motorbike_only') {
-    for (const c of list) {
-      if (isBoltSendCarCategory(c)) {
-        const est = pickAvailableEstimation(c);
-        if (est) return { category: c, estimation: est, matchedKind: 'delivery_car' };
+    if (!motorbike && isMotorbikeCategory(c)) {
+      motorbike = formatTierOption(c, est, 'motorbike');
+      continue;
+    }
+    if (!parcelCar && isBoltSendCarCategory(c)) {
+      parcelCar = formatTierOption(c, est, 'parcelCar');
+      continue;
+    }
+    if (!passengerCar && isStandardPassengerCarCategory(c)) {
+      passengerCar = formatTierOption(c, est, 'passengerCar');
+      continue;
+    }
+    if (!isMotorbikeCategory(c) && !isBoltSendCarCategory(c)) {
+      const candidate = formatTierOption(c, est, 'passengerCar');
+      if (
+        candidate &&
+        (!anyOtherCar || (candidate.rawAmount || Infinity) < (anyOtherCar.rawAmount || Infinity))
+      ) {
+        anyOtherCar = candidate;
       }
     }
   }
 
-  // 3. Never dispatch passenger taxis unless explicitly opted-in
-  if (allowPassengerFallback) {
-    for (const c of list) {
-      const est = pickAvailableEstimation(c);
-      if (est) return { category: c, estimation: est, matchedKind: 'passenger_fallback' };
+  return {
+    motorbike,
+    parcelCar,
+    passengerCar: passengerCar || anyOtherCar,
+  };
+}
+
+function selectDeliveryCategory(categories, { isSandbox, deliveryMode = 'motorbike_first', allowPassengerFallback = false } = {}) {
+  const tiers = buildTierOptions(categories, { isSandbox });
+  const mode = String(deliveryMode || 'motorbike_first').toLowerCase();
+
+  if (isSandbox) {
+    if (tiers.motorbike) {
+      return { selected: tiers.motorbike, matchedKind: 'sandbox', tierOptions: tiers, fallbackOffer: null };
     }
+    return { selected: null, matchedKind: 'none', tierOptions: tiers, fallbackOffer: null };
   }
 
-  return { category: null, estimation: null, matchedKind: 'none' };
+  if (mode === 'quote_all') {
+    const chosen = tiers.motorbike || tiers.parcelCar || tiers.passengerCar || null;
+    const matchedKind = tiers.motorbike
+      ? 'delivery_motorbike'
+      : tiers.parcelCar
+        ? 'delivery_car'
+        : tiers.passengerCar
+          ? 'passenger_car'
+          : 'none';
+    return {
+      selected: chosen,
+      matchedKind,
+      tierOptions: tiers,
+      fallbackOffer: !tiers.motorbike ? (tiers.parcelCar || tiers.passengerCar || null) : null,
+    };
+  }
+
+  if (mode === 'motorbike_only') {
+    if (tiers.motorbike) {
+      return { selected: tiers.motorbike, matchedKind: 'delivery_motorbike', tierOptions: tiers, fallbackOffer: null };
+    }
+    // Tier 2 first (Bolt Send Parcel Car), Tier 3 ONLY if neither motorbike nor Bolt Send Car is available!
+    const fallbackOffer = tiers.parcelCar || tiers.passengerCar || null;
+    return { selected: null, matchedKind: 'none', tierOptions: tiers, fallbackOffer };
+  }
+
+  if (mode === 'parcel_car_only') {
+    if (tiers.parcelCar) {
+      return { selected: tiers.parcelCar, matchedKind: 'delivery_car', tierOptions: tiers, fallbackOffer: null };
+    }
+    // If Bolt Send car disappeared, offer Passenger Car (or motorbike if one became available)
+    const fallbackOffer = tiers.passengerCar || null;
+    return { selected: null, matchedKind: 'none', tierOptions: tiers, fallbackOffer };
+  }
+
+  if (mode === 'passenger_car_approved') {
+    if (tiers.passengerCar) {
+      return { selected: tiers.passengerCar, matchedKind: 'passenger_car_approved', tierOptions: tiers, fallbackOffer: null };
+    }
+    return { selected: null, matchedKind: 'none', tierOptions: tiers, fallbackOffer: null };
+  }
+
+  // Legacy default: motorbike_first (motorbike -> parcelCar; passenger only if explicitly opted-in)
+  if (tiers.motorbike) {
+    return { selected: tiers.motorbike, matchedKind: 'delivery_motorbike', tierOptions: tiers, fallbackOffer: null };
+  }
+  if (tiers.parcelCar) {
+    return { selected: tiers.parcelCar, matchedKind: 'delivery_car', tierOptions: tiers, fallbackOffer: null };
+  }
+  if (allowPassengerFallback && tiers.passengerCar) {
+    return { selected: tiers.passengerCar, matchedKind: 'passenger_fallback', tierOptions: tiers, fallbackOffer: null };
+  }
+  return { selected: null, matchedKind: 'none', tierOptions: tiers, fallbackOffer: tiers.passengerCar || null };
 }
 
 function getBoltEndpoints(isSandbox, sandboxUuid) {
@@ -302,9 +422,10 @@ export default async function handler(req, res) {
         });
       }
 
-      const { category, estimation, matchedKind } = selectDeliveryCategory(data.categories, {
+      const requestedMode = String(payload.deliveryMode || 'motorbike_first').toLowerCase();
+      const { selected, matchedKind, tierOptions, fallbackOffer } = selectDeliveryCategory(data.categories, {
         isSandbox,
-        deliveryMode: payload.deliveryMode || 'motorbike_first',
+        deliveryMode: requestedMode,
         allowPassengerFallback: Boolean(payload.allowPassengerFallback),
       });
 
@@ -314,34 +435,94 @@ export default async function handler(req, res) {
         optionName: c.vehicle_option?.name,
         eta: c.estimations?.[0]?.eta ?? null,
         price: c.estimations?.[0]?.price?.amount ?? null,
+        rawAmount: extractNumericPrice(c.estimations?.[0]?.price),
       }));
-
-      if (!category || !estimation?.fare_id) {
-        return res.status(409).json({
-          error:
-            'No Bolt Send Motorbike (or Bolt Send delivery courier) is currently available near the pickup location. Passenger taxis are blocked for deliveries — please retry in a moment.',
-          availableCategories: availableSummary,
-          isSandbox,
-        });
-      }
 
       // Use autosnapped stops from Bolt if returned so create() matches estimate() exactly
       const snappedStops =
         Array.isArray(data.stops) && data.stops.length === effectiveStops.length
           ? sanitizeStops(data.stops)
           : effectiveStops;
+      const finalStops = snappedStops.length >= 2 ? snappedStops : effectiveStops;
+
+      const recommendedTier = tierOptions.motorbike
+        ? 'motorbike'
+        : tierOptions.parcelCar
+          ? 'parcelCar'
+          : tierOptions.passengerCar
+            ? 'passengerCar'
+            : null;
+
+      // Checkout live quote mode always returns 200 with all 3 tiers so the customer can see availability & pick fallback
+      if (requestedMode === 'quote_all') {
+        return res.status(200).json({
+          success: true,
+          deliveryMode: 'quote_all',
+          tierOptions,
+          recommendedTier,
+          fallbackOffer,
+          fareId: selected?.fareId || null,
+          etaSeconds: selected?.etaSeconds ?? null,
+          price: selected?.price || null,
+          rawAmount: selected?.rawAmount ?? null,
+          vehicleCategory: selected?.vehicleCategory || null,
+          vehicleOptionType: selected?.vehicleOptionType || null,
+          vehicleOptionName: selected?.vehicleOptionName || null,
+          matchedKind,
+          availableCategories: availableSummary,
+          effectiveStops: finalStops,
+          sandboxUuid,
+          isSandbox,
+        });
+      }
+
+      if (!selected || !selected.fareId) {
+        const code =
+          requestedMode === 'motorbike_only'
+            ? 'MOTORBIKE_UNAVAILABLE'
+            : requestedMode === 'parcel_car_only'
+              ? 'PARCEL_CAR_UNAVAILABLE'
+              : 'NO_VEHICLE_AVAILABLE';
+
+        const errMessage =
+          requestedMode === 'motorbike_only'
+            ? fallbackOffer?.tier === 'parcelCar'
+              ? 'No Bolt Send Motorbike is currently available nearby. Bolt Send (Parcel Car) is available for customer approval.'
+              : fallbackOffer?.tier === 'passengerCar'
+                ? 'No Bolt Send Motorbike or Bolt Send Parcel Car is currently available nearby. A Bolt Car (Parcel Only) is available for customer approval.'
+                : 'No Bolt Send Motorbike or delivery vehicle is currently available near the pickup location right now. Please retry in a moment.'
+            : requestedMode === 'parcel_car_only'
+              ? fallbackOffer?.tier === 'passengerCar'
+                ? 'Bolt Send (Parcel Car) is currently unavailable. A Bolt Car (Parcel Only) is available for customer approval.'
+                : 'No Bolt Send Parcel Car is currently available nearby. Please retry in a moment.'
+              : 'No Bolt delivery vehicle is currently available near the pickup location. Please retry in a moment.';
+
+        return res.status(409).json({
+          error: errMessage,
+          code,
+          fallbackOffer,
+          tierOptions,
+          recommendedTier,
+          availableCategories: availableSummary,
+          effectiveStops: finalStops,
+          isSandbox,
+        });
+      }
 
       return res.status(200).json({
         success: true,
-        fareId: estimation.fare_id,
-        etaSeconds: estimation.eta,
-        price: estimation.price,
-        vehicleCategory: category.vehicle_category,
-        vehicleOptionType: category.vehicle_option?.type || category.vehicle_category,
-        vehicleOptionName: category.vehicle_option?.name || 'Send Motorbike',
+        fareId: selected.fareId,
+        etaSeconds: selected.etaSeconds,
+        price: selected.price,
+        rawAmount: selected.rawAmount,
+        vehicleCategory: selected.vehicleCategory,
+        vehicleOptionType: selected.vehicleOptionType,
+        vehicleOptionName: selected.vehicleOptionName,
         matchedKind,
+        tierOptions,
+        recommendedTier,
         availableCategories: availableSummary,
-        effectiveStops: snappedStops.length >= 2 ? snappedStops : effectiveStops,
+        effectiveStops: finalStops,
         sandboxUuid,
         isSandbox,
       });

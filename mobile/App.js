@@ -43,6 +43,7 @@ import {
 import {
   SAMPLE_BOLT_RIDERS,
   requestBoltDelivery,
+  getLiveBoltCheckoutQuote,
   pollBoltRideDetails,
   getBoltRideLocation,
   getBoltCancellationFee,
@@ -1602,6 +1603,13 @@ export default function App() {
   const [cartModalVisible, setCartModalVisible] = useState(false);
   const [checkoutModalVisible, setCheckoutModalVisible] = useState(false);
   const [selectedDeliveryTier, setSelectedDeliveryTier] = useState('bolt'); // 'bolt' | 'concierge'
+  const [liveBoltQuote, setLiveBoltQuote] = useState(null); // { success, motorbike, parcelCar, passengerCar, recommendedTier, fallbackOffer, fetchedAt }
+  const [isFetchingBoltQuote, setIsFetchingBoltQuote] = useState(false);
+  const [boltQuoteError, setBoltQuoteError] = useState(null);
+  const [selectedBoltCheckoutVehicle, setSelectedBoltCheckoutVehicle] = useState('motorbike'); // 'motorbike' | 'parcelCar' | 'passengerCar'
+  const [boltQuoteRefreshNonce, setBoltQuoteRefreshNonce] = useState(0);
+  const [customerDismissedBoltFallbackId, setCustomerDismissedBoltFallbackId] = useState(null);
+  const resolvedBoltFallbackIdsRef = useRef(new Set());
 
   const [storesList, setStoresList] = useState(STORES_AROUND_ME);
   const [appMode, setAppMode] = useState('customer'); // 'customer' | 'merchant'
@@ -2924,6 +2932,20 @@ export default function App() {
                 boltIsSandbox: co.boltIsSandbox !== undefined ? Boolean(co.boltIsSandbox) : (co.boltRider?.isSandbox !== undefined ? Boolean(co.boltRider.isSandbox) : Boolean(existing.boltIsSandbox || existing.boltRider?.isSandbox)),
                 boltTrackingCode: co.boltTrackingCode || co.boltRider?.trackingCode || existing.boltTrackingCode || existing.boltRider?.trackingCode || null,
                 boltTrackingUrl: co.boltTrackingUrl || co.boltRider?.trackingUrl || existing.boltTrackingUrl || existing.boltRider?.trackingUrl || null,
+                paidDeliveryFee: co.paidDeliveryFee ?? existing.paidDeliveryFee ?? co.deliveryFee ?? existing.deliveryFee,
+                boltRequestedVehicleMode: co.boltRequestedVehicleMode || existing.boltRequestedVehicleMode || 'motorbike_only',
+                boltFallbackProposal: (() => {
+                  const exFb = existing.boltFallbackProposal || existing.boltRider?.boltFallbackProposal || null;
+                  const coFb = co.boltFallbackProposal || co.boltRider?.boltFallbackProposal || null;
+                  if (!exFb && !coFb) return null;
+                  if (exFb && exFb.status && exFb.status !== 'pending' && coFb?.status === 'pending' && (!coFb.id || coFb.id === exFb.id)) {
+                    return exFb;
+                  }
+                  if (coFb?.id && resolvedBoltFallbackIdsRef.current?.has(coFb.id) && coFb.status === 'pending') {
+                    return exFb && exFb.id === coFb.id ? exFb : { ...coFb, status: 'accepted' };
+                  }
+                  return coFb || exFb;
+                })(),
                 boltCoords:
                   ((co.boltProvider === 'bolt-api' || co.boltRider?.provider === 'bolt-api') && !co.boltIsSandbox && !co.boltRider?.isSandbox && co.boltCoords)
                     ? co.boltCoords
@@ -5736,6 +5758,21 @@ export default function App() {
                 boltTrackingUrl: payload.boltTrackingUrl !== undefined ? payload.boltTrackingUrl : (payload.boltRider?.trackingUrl || o.boltTrackingUrl),
                 boltError: payload.boltError !== undefined ? payload.boltError : o.boltError,
                 boltReceipt: payload.boltReceipt !== undefined ? payload.boltReceipt : o.boltReceipt,
+                paidDeliveryFee: payload.paidDeliveryFee !== undefined ? payload.paidDeliveryFee : (o.paidDeliveryFee ?? o.deliveryFee),
+                boltRequestedVehicleMode: payload.boltRequestedVehicleMode !== undefined ? payload.boltRequestedVehicleMode : (o.boltRequestedVehicleMode || 'motorbike_only'),
+                boltFallbackProposal: (() => {
+                  const inc = payload.boltFallbackProposal !== undefined ? payload.boltFallbackProposal : payload.boltRider?.boltFallbackProposal;
+                  if (inc === undefined) return o.boltFallbackProposal || null;
+                  if (inc === null) return null;
+                  const ex = o.boltFallbackProposal || null;
+                  if (ex && ex.status && ex.status !== 'pending' && inc.status === 'pending' && (!inc.id || inc.id === ex.id)) {
+                    return ex;
+                  }
+                  if (inc.id && resolvedBoltFallbackIdsRef.current?.has(inc.id) && inc.status === 'pending') {
+                    return ex && ex.id === inc.id ? ex : { ...inc, status: 'accepted' };
+                  }
+                  return inc;
+                })(),
                 stops: (payload.stops && Array.isArray(payload.stops) && payload.stops.length > 0) ? payload.stops : o.stops,
                 isMultiStore: payload.isMultiStore !== undefined ? payload.isMultiStore : (payload.stops && payload.stops.length > 1 ? true : (payload.stops && payload.stops.length === 1 ? false : o.isMultiStore)),
                 currentStopIndex: (() => {
@@ -6650,15 +6687,46 @@ export default function App() {
     return storeOrder.map((id) => groups[id]);
   }, [cart, storesList]);
 
-  // Multi-Stop Courier Fee Calculation with Bolt Logistics Markup (20% default or dynamically from cmsBusinessRules)
+  // Multi-Stop Courier Fee Calculation with Live Bolt Pricing + GETIT Logistics Markup (20% default or dynamically from cmsBusinessRules)
   const boltMarkupPct = Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 20.0);
   const rawCourierBase = selectedDeliveryTier === 'bolt' ? 1000 : 2000;
-  const baseCourierFee = cart.length > 0
+  const fallbackBaseCourierFee = cart.length > 0
     ? Math.round(rawCourierBase * (1 + boltMarkupPct / 100))
     : 0;
   const multiStopCount = Math.max(0, cartGroupedByStore.length - 1);
   const multiStopFeePerShop = 700;
-  const multiStopSurcharge = multiStopCount * multiStopFeePerShop;
+
+  // Determine active live Bolt tier based on customer's checkout choice (defaults strictly to Send Motorbike)
+  const activeBoltQuoteTier =
+    liveBoltQuote?.success
+      ? selectedBoltCheckoutVehicle === 'parcelCar'
+        ? liveBoltQuote.parcelCar || liveBoltQuote.motorbike || null
+        : selectedBoltCheckoutVehicle === 'passengerCar'
+          ? liveBoltQuote.passengerCar || liveBoltQuote.parcelCar || liveBoltQuote.motorbike || null
+          : liveBoltQuote.motorbike || null
+      : null;
+
+  const hasLiveBoltPrice =
+    cart.length > 0 &&
+    selectedDeliveryTier === 'bolt' &&
+    Boolean(activeBoltQuoteTier?.customerPrice && activeBoltQuoteTier.customerPrice > 0);
+
+  // Price shown on the Bolt Express option card (always reflects real Bolt live price when available)
+  const boltCardDisplayTier =
+    activeBoltQuoteTier ||
+    liveBoltQuote?.motorbike ||
+    liveBoltQuote?.parcelCar ||
+    liveBoltQuote?.passengerCar ||
+    null;
+  const boltCardDisplayPrice =
+    boltCardDisplayTier?.customerPrice ||
+    (Math.round(1000 * (1 + boltMarkupPct / 100)) + multiStopCount * multiStopFeePerShop);
+
+  const baseCourierFee = cart.length > 0
+    ? (hasLiveBoltPrice ? activeBoltQuoteTier.customerPrice : fallbackBaseCourierFee)
+    : 0;
+  // Live Bolt estimation already prices all multi-store stops together — never double-charge multiStopSurcharge!
+  const multiStopSurcharge = hasLiveBoltPrice ? 0 : multiStopCount * multiStopFeePerShop;
   const deliveryFee = cart.length > 0 ? baseCourierFee + multiStopSurcharge : 0;
 
   // Dynamic Multi-Tier Concierge & Packaging App Fee
@@ -6723,6 +6791,69 @@ export default function App() {
       itemsCount: g.items.reduce((s, i) => s + i.qty, 0),
     }));
   }, [cartGroupedByStore, customStoreOrder]);
+
+  // Live Bolt 3-Tier Checkout Quote (fetches real Abuja Bolt fare whenever cart/route/pin changes)
+  const boltQuoteRouteKey = useMemo(() => {
+    if (!participatingStores || participatingStores.length === 0) return '';
+    const storeKey = participatingStores
+      .map((s) => `${Number(s.latitude).toFixed(4)},${Number(s.longitude).toFixed(4)}`)
+      .join('|');
+    const destLat = Number(pinnedLocation?.latitude || 0).toFixed(4);
+    const destLng = Number(pinnedLocation?.longitude || 0).toFixed(4);
+    return `${storeKey}=>${destLat},${destLng}@${boltMarkupPct}`;
+  }, [participatingStores, pinnedLocation?.latitude, pinnedLocation?.longitude, boltMarkupPct]);
+
+  useEffect(() => {
+    if (cart.length === 0 || !boltQuoteRouteKey) {
+      setLiveBoltQuote(null);
+      setBoltQuoteError(null);
+      setIsFetchingBoltQuote(false);
+      setSelectedBoltCheckoutVehicle('motorbike');
+      return;
+    }
+    if (!cartModalVisible && !checkoutModalVisible) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsFetchingBoltQuote(true);
+      setBoltQuoteError(null);
+      try {
+        const quote = await getLiveBoltCheckoutQuote({
+          stops: participatingStores.map((s) => ({
+            latitude: Number(s.latitude),
+            longitude: Number(s.longitude),
+          })),
+          storeLocation: participatingStores[0] || null,
+          deliveryLocation: pinnedLocation,
+          markupPct: boltMarkupPct,
+        });
+        if (cancelled) return;
+        if (quote?.success) {
+          setLiveBoltQuote(quote);
+          // If customer previously picked a fallback vehicle but a motorbike is now available, default back to motorbike;
+          // if motorbike is unavailable, keep their choice or keep 'motorbike' so the explicit fallback banner prompts them!
+          setSelectedBoltCheckoutVehicle((prev) => {
+            if (prev === 'parcelCar' && !quote.parcelCar) return 'motorbike';
+            if (prev === 'passengerCar' && !quote.passengerCar) return 'motorbike';
+            return prev;
+          });
+        } else {
+          setBoltQuoteError(quote?.error || 'Unable to fetch live Bolt fare right now.');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setBoltQuoteError(err?.message || 'Unable to fetch live Bolt fare right now.');
+        }
+      } finally {
+        if (!cancelled) setIsFetchingBoltQuote(false);
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [cart.length, boltQuoteRouteKey, cartModalVisible, checkoutModalVisible, boltQuoteRefreshNonce]);
 
   const reverseStoreOrder = () => {
     const currentIds = participatingStores.map((s) => s.id);
@@ -9955,6 +10086,17 @@ export default function App() {
       })),
       subtotal: cartSubtotal,
       deliveryFee: deliveryFee,
+      paidDeliveryFee: deliveryFee,
+      boltRequestedVehicleMode:
+        selectedDeliveryTier === 'bolt'
+          ? selectedBoltCheckoutVehicle === 'parcelCar'
+            ? 'parcel_car_only'
+            : selectedBoltCheckoutVehicle === 'passengerCar'
+              ? 'passenger_car_approved'
+              : 'motorbike_only'
+          : 'motorbike_only',
+      boltQuotedRawAmount: activeBoltQuoteTier?.rawAmount || null,
+      boltFallbackProposal: null,
       conciergeFee: conciergeFee,
       total: cartTotal,
       deliveryPartner: selectedDeliveryTier,
@@ -10258,6 +10400,17 @@ export default function App() {
       o.replacementProposal &&
       o.replacementProposal.status === 'pending' &&
       (!o.replacementProposal.id || !resolvedProposalIdsRef.current.has(o.replacementProposal.id)) &&
+      o.status !== 'Cancelled' &&
+      o.status !== 'Delivered' &&
+      o.status !== 'Completed'
+  );
+
+  // Active Bolt Vehicle Fallback Proposal awaiting customer decision (Tier 2 Parcel Car -> Tier 3 Passenger Car)
+  const pendingBoltFallbackOrder = (myCustomerOrders || []).find(
+    (o) =>
+      o.boltFallbackProposal &&
+      o.boltFallbackProposal.status === 'pending' &&
+      (!o.boltFallbackProposal.id || !resolvedBoltFallbackIdsRef.current.has(o.boltFallbackProposal.id)) &&
       o.status !== 'Cancelled' &&
       o.status !== 'Delivered' &&
       o.status !== 'Completed'
@@ -10951,8 +11104,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
     }
   };
 
-  // Component-level Live Bolt Motorbike Dispatch (callable from Merchant dispatch & Buyer/Merchant Retry)
-  const dispatchLiveBoltForOrder = async (ordObj, stopsForBolt, primaryStopName) => {
+  // Component-level Live Bolt Motorbike Dispatch (callable from Merchant dispatch, Customer Fallback Approval, & Retry)
+  const dispatchLiveBoltForOrder = async (ordObj, stopsForBolt, primaryStopName, overrideDeliveryMode = null) => {
     const firstStop = (stopsForBolt && stopsForBolt[0]) || ordObj?.storeLocation || { latitude: 9.0765, longitude: 7.4820 };
     const firstStopName = firstStop?.storeName || primaryStopName || ordObj?.storeName || 'Pickup Shop';
     const matchingStoreObj =
@@ -10965,14 +11118,23 @@ Support: help@getit.ng | Abuja, Nigeria`;
     const cfg = await getBoltConfig().catch(() => ({ environment: 'production', isLiveActive: true }));
     const isProd = cfg?.environment === 'production';
 
-    const searchingAlert = `🔍 Requesting live Bolt Send Motorbike to ${firstStopName}...`;
+    const effectiveDeliveryMode = overrideDeliveryMode || ordObj?.boltRequestedVehicleMode || 'motorbike_only';
+    const requestingLabel =
+      effectiveDeliveryMode === 'parcel_car_only'
+        ? 'Bolt Send (Parcel Car)'
+        : effectiveDeliveryMode === 'passenger_car_approved'
+          ? 'Bolt Car (Parcel Only)'
+          : 'Bolt Send Motorbike';
+    const requestingAvatar = effectiveDeliveryMode === 'motorbike_only' ? '🏍️' : '🚗';
+
+    const searchingAlert = `🔍 Requesting live ${requestingLabel} to ${firstStopName}...`;
     const searchingRider = {
       id: `bolt-requesting-${ordObj.id}`,
-      name: 'Requesting Bolt Motorbike...',
+      name: `Requesting ${requestingLabel}...`,
       phone: null,
-      vehicle: 'Send Motorbike',
+      vehicle: requestingLabel,
       plate: null,
-      avatar: '🏍️',
+      avatar: requestingAvatar,
       provider: 'bolt-api',
       isSandbox: !isProd,
       boltState: 'SEARCHING',
@@ -10990,6 +11152,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
               boltIsSandbox: !isProd,
               boltError: null,
               boltRider: searchingRider,
+              boltRequestedVehicleMode: effectiveDeliveryMode,
               courierSearching: true,
               journeyAlert: searchingAlert,
             }
@@ -11004,6 +11167,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
       boltIsSandbox: !isProd,
       boltError: null,
       boltRider: searchingRider,
+      boltRequestedVehicleMode: effectiveDeliveryMode,
       courierSearching: true,
       journeyAlert: searchingAlert,
     });
@@ -11017,17 +11181,94 @@ Support: help@getit.ng | Abuja, Nigeria`;
       customerPhone: ordObj?.customerPhone || '+2348032941194',
       shopName: firstStopName,
       shopPhone,
-      deliveryNote: ordObj?.riderDeliveryNote || riderDeliveryNote || '',
-      deliveryMode: 'motorbike_first',
+      deliveryNote: ordObj?.riderDeliveryNote || ordObj?.deliveryLocation?.notes || riderDeliveryNote || '',
+      deliveryMode: effectiveDeliveryMode,
     });
 
+    // 3-Tier Customer Approval Flow: Motorbike unavailable -> offer Bolt Send Parcel Car first;
+    // ONLY if Parcel Car is also unavailable, offer Bolt Car (Parcel Only — No Passenger)!
+    if (boltRes && !boltRes.success && boltRes.provider === 'bolt-fallback-needed' && boltRes.fallbackOffer) {
+      const fb = boltRes.fallbackOffer;
+      const markupPct = Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 20.0);
+      const rawAmt = Number(fb.rawAmount) || 0;
+      const paidFee = Number(ordObj?.paidDeliveryFee ?? ordObj?.deliveryFee ?? 1200);
+      const updatedCustomerFee = rawAmt > 0 ? Math.round(rawAmt * (1 + markupPct / 100)) : paidFee;
+      const priceDiff = updatedCustomerFee - paidFee;
+      const isPassengerCar = fb.tier === 'passengerCar' || Boolean(fb.isPassengerCar);
+      const vehicleLabel = isPassengerCar
+        ? 'Bolt Car (Parcel Delivery Only — No Passenger)'
+        : `${fb.vehicleOptionName || 'Bolt Send'} (Parcel Car)`;
+      const etaMinutes = fb.etaMinutes || (fb.etaSeconds ? Math.max(1, Math.round(Number(fb.etaSeconds) / 60)) : null);
+
+      const fallbackProposal = {
+        id: `bf_${ordObj.id}_${Date.now()}`,
+        status: 'pending',
+        tier: fb.tier || (isPassengerCar ? 'passengerCar' : 'parcelCar'),
+        requestedDeliveryMode: isPassengerCar ? 'passenger_car_approved' : 'parcel_car_only',
+        vehicleOptionName: fb.vehicleOptionName || (isPassengerCar ? 'Bolt Car' : 'Bolt Send'),
+        vehicleLabel,
+        isPassengerCar,
+        rawBoltAmount: rawAmt,
+        updatedCustomerFee,
+        paidDeliveryFee: paidFee,
+        priceDiff,
+        etaMinutes,
+        shopName: firstStopName,
+        stops: stopsForBolt,
+        createdAt: Date.now(),
+      };
+
+      const fbAlert = `⏳ No Bolt Motorbike nearby — awaiting customer approval for ${vehicleLabel} (${formatNaira(updatedCustomerFee)}).`;
+      const fbRider = {
+        id: `bolt-fallback-${ordObj.id}`,
+        name: 'Awaiting Customer Vehicle Approval',
+        phone: null,
+        vehicle: vehicleLabel,
+        plate: null,
+        avatar: '🚗',
+        provider: 'bolt-fallback-needed',
+        isSandbox: false,
+        boltState: 'AWAITING_FALLBACK_APPROVAL',
+        error: boltRes.error || null,
+        stops: stopsForBolt,
+        boltFallbackProposal: fallbackProposal,
+      };
+
+      const fbPatch = {
+        status: 'Looking for Courier',
+        boltStatus: 'AWAITING_FALLBACK_APPROVAL',
+        boltProvider: 'bolt-fallback-needed',
+        boltIsSandbox: false,
+        boltError: null,
+        boltRider: fbRider,
+        boltFallbackProposal: fallbackProposal,
+        courierSearching: false,
+        journeyAlert: fbAlert,
+      };
+
+      setCustomerDismissedBoltFallbackId(null);
+      updateAndPersistOrders((prev) =>
+        prev.map((o) => (o.id === ordObj.id ? { ...o, ...fbPatch } : o))
+      );
+      broadcastLiveEvent('ORDER_UPDATE', { orderId: ordObj.id, ...fbPatch });
+      updateDatabaseOrderStatus(ordObj.id, fbPatch).catch(() => {});
+
+      if (appModeRef.current === 'merchant') {
+        Alert.alert(
+          'Motorbike Unavailable — Sent Option to Customer 🚗',
+          `No Bolt Send Motorbike is available near ${firstStopName} right now.\n\nWe sent the customer an option to accept ${vehicleLabel} for ${formatNaira(updatedCustomerFee)}${priceDiff < 0 ? ` (${formatNaira(Math.abs(priceDiff))} refund to their wallet)` : priceDiff > 0 ? ` (+${formatNaira(priceDiff)} extra)` : ' (no extra charge)'} or keep waiting for a motorbike.`
+        );
+      }
+      return;
+    }
+
     if (!boltRes || !boltRes.success) {
-      const errMsg = boltRes?.error || 'Could not dispatch a live Bolt Motorbike right now.';
+      const errMsg = boltRes?.error || `Could not dispatch a live ${requestingLabel} right now.`;
       const errRider = {
         id: `bolt-error-${ordObj.id}`,
         name: 'Bolt Dispatch Failed',
         phone: null,
-        vehicle: 'Send Motorbike',
+        vehicle: requestingLabel,
         plate: null,
         avatar: '⚠️',
         provider: 'bolt-api-error',
@@ -11036,7 +11277,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         error: errMsg,
         stops: stopsForBolt,
       };
-      const errAlert = `⚠️ Bolt Motorbike dispatch failed: ${errMsg}`;
+      const errAlert = `⚠️ ${requestingLabel} dispatch failed: ${errMsg}`;
       updateAndPersistOrders((prev) =>
         prev.map((o) =>
           o.id === ordObj.id
@@ -11070,15 +11311,19 @@ Support: help@getit.ng | Abuja, Nigeria`;
         boltRider: errRider,
         journeyAlert: errAlert,
       }).catch(() => {});
-      Alert.alert('Bolt Motorbike Unavailable', `${errMsg}\n\nYou can tap "Retry Bolt Motorbike" on the order card to try again.`);
+      Alert.alert('Bolt Vehicle Unavailable', `${errMsg}\n\nYou can tap "Retry Bolt Motorbike" on the order card to try again.`);
       return;
     }
 
     const bState = String(boltRes.boltState || (boltRes.hasRealDriver ? 'DRIVER_ON_ROUTE_TO_CLIENT' : 'SEARCHING')).toUpperCase();
     const isDriverReady = Boolean(boltRes.hasRealDriver && bState !== 'SEARCHING');
+    const bookedVehName = boltRes.vehicleOptionName || requestingLabel;
+    const bookedEmoji = String(bookedVehName).toLowerCase().includes('motorbike') || String(bookedVehName).toLowerCase().includes('bike') ? '🏍️' : '🚗';
     const liveAlert = isDriverReady
-      ? `🏍️ Bolt ${boltRes.isSandbox ? 'Sandbox ' : ''}Motorbike ${boltRes.rider.name}${boltRes.rider.plate ? ` (${boltRes.rider.plate})` : ''} heading to ${firstStopName}!`
-      : `🔍 Live Bolt Motorbike booked (${boltRes.trackingCode}${boltRes.estimatedPrice ? ` • ${boltRes.estimatedPrice}` : ''}) — waiting for nearby Abuja rider to accept...`;
+      ? `${bookedEmoji} Bolt ${boltRes.isSandbox ? 'Sandbox ' : ''}${bookedVehName} ${boltRes.rider.name}${boltRes.rider.plate ? ` (${boltRes.rider.plate})` : ''} heading to ${firstStopName}!`
+      : `🔍 Live Bolt ${bookedVehName} booked (${boltRes.trackingCode}${boltRes.estimatedPrice ? ` • ${boltRes.estimatedPrice}` : ''}) — waiting for nearby Abuja driver to accept...`;
+
+    const resolvedFb = ordObj?.boltFallbackProposal?.status === 'accepted' ? ordObj.boltFallbackProposal : null;
 
     const liveRiderPayload = {
       ...boltRes.rider,
@@ -11093,10 +11338,11 @@ Support: help@getit.ng | Abuja, Nigeria`;
       isSearchingDriver: Boolean(boltRes.isSearchingDriver),
       isCancellable: boltRes.isCancellable !== undefined ? Boolean(boltRes.isCancellable) : true,
       isTerminal: Boolean(boltRes.isTerminal),
-      vehicleOptionName: boltRes.vehicleOptionName || 'Send Motorbike',
+      vehicleOptionName: bookedVehName,
       estimatedPrice: boltRes.estimatedPrice || null,
       stops: stopsForBolt,
       journeyAlert: liveAlert,
+      boltFallbackProposal: resolvedFb,
     };
 
     const dispatchPatch = {
@@ -11110,11 +11356,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
       boltProvider: boltRes.provider || 'bolt-api',
       boltIsSandbox: Boolean(boltRes.isSandbox),
       boltError: null,
+      boltFallbackProposal: resolvedFb,
+      boltRequestedVehicleMode: effectiveDeliveryMode,
       stops: stopsForBolt,
       courierSearching: !isDriverReady,
       courierArrivedOutside: false,
       hasNotifiedArrived: false,
-      eta: boltRes.etaMinutes ? `${boltRes.etaMinutes} mins (Bolt Live)` : 'Searching Bolt Motorbike...',
+      eta: boltRes.etaMinutes ? `${boltRes.etaMinutes} mins (Bolt Live)` : `Searching ${bookedVehName}...`,
       legStartedAt: Date.now(),
       roadPointIndex: 0,
       currentStopIndex: 0,
@@ -11133,6 +11381,136 @@ Support: help@getit.ng | Abuja, Nigeria`;
       notifyCourierDispatched({ id: ordObj.id, storeName: firstStopName }, liveRiderPayload.name);
     }
     updateDatabaseOrderStatus(ordObj.id, dispatchPatch).catch(() => {});
+  };
+
+  // Customer accepts Bolt Send Parcel Car (Tier 2) or Bolt Car Parcel-Only (Tier 3) fallback
+  const handleCustomerAcceptBoltFallback = (order) => {
+    const proposal = order?.boltFallbackProposal;
+    if (!proposal || proposal.status !== 'pending') return;
+    const propId = proposal.id || order.id;
+    if (resolvedBoltFallbackIdsRef.current.has(propId)) return;
+
+    const priceDiff = Number(proposal.priceDiff) || 0;
+    if (priceDiff > 0 && customerWalletBalance < priceDiff) {
+      Alert.alert(
+        'Insufficient GETIT Wallet Balance 💳',
+        `This delivery vehicle costs ${formatNaira(priceDiff)} extra, and your GETIT Wallet balance is ${formatNaira(customerWalletBalance)}.\n\nPlease top up your wallet or tap "Keep Waiting for Motorbike".`
+      );
+      return;
+    }
+
+    resolvedBoltFallbackIdsRef.current.add(propId);
+    lastOrderMutationTimestampRef.current[order.id] = Date.now();
+    setCustomerDismissedBoltFallbackId(propId);
+
+    // Wallet refund (if fallback car is cheaper) or top-up charge (if more expensive)
+    if (priceDiff < 0) {
+      const refundAmount = Math.abs(priceDiff);
+      setCustomerWalletBalance((prev) => prev + refundAmount);
+    } else if (priceDiff > 0) {
+      setCustomerWalletBalance((prev) => Math.max(0, prev - priceDiff));
+    }
+
+    const updatedDeliveryFee = Number(proposal.updatedCustomerFee) || Number(order.deliveryFee) || 1200;
+    const updatedTotal = Math.max(
+      0,
+      (Number(order.subtotal) || 0) + updatedDeliveryFee + (Number(order.conciergeFee) || 0)
+    );
+    const acceptedProposal = {
+      ...proposal,
+      status: 'accepted',
+      decidedAt: Date.now(),
+    };
+    const nextMode = proposal.requestedDeliveryMode || (proposal.isPassengerCar ? 'passenger_car_approved' : 'parcel_car_only');
+    const acceptAlert = `✅ Customer approved ${proposal.vehicleLabel} (${formatNaira(updatedDeliveryFee)}). Dispatching now...`;
+
+    const acceptPatch = {
+      deliveryFee: updatedDeliveryFee,
+      paidDeliveryFee: updatedDeliveryFee,
+      total: updatedTotal,
+      boltRequestedVehicleMode: nextMode,
+      boltFallbackProposal: acceptedProposal,
+      journeyAlert: acceptAlert,
+    };
+
+    updateAndPersistOrders((prev) =>
+      prev.map((o) => (o.id === order.id ? { ...o, ...acceptPatch } : o))
+    );
+    broadcastLiveEvent('ORDER_UPDATE', { orderId: order.id, ...acceptPatch });
+    updateDatabaseOrderStatus(order.id, acceptPatch).catch(() => {});
+
+    if (priceDiff < 0) {
+      Alert.alert(
+        'Wallet Refunded & Dispatching! 💰',
+        `${formatNaira(Math.abs(priceDiff))} has been refunded instantly to your GETIT Wallet.\n\nWe are now booking your ${proposal.vehicleLabel}!`
+      );
+    }
+
+    const dispatchStops =
+      Array.isArray(proposal.stops) && proposal.stops.length > 0
+        ? proposal.stops
+        : Array.isArray(order.stops) && order.stops.length > 0
+          ? order.stops
+          : [order.storeLocation].filter(Boolean);
+
+    dispatchLiveBoltForOrder(
+      { ...order, ...acceptPatch },
+      dispatchStops,
+      proposal.shopName || order.storeName,
+      nextMode
+    ).catch((err) => {
+      console.warn('[Bolt Fallback Dispatch Error]', err);
+    });
+  };
+
+  // Customer declines car fallback and chooses to keep waiting for a Bolt Motorbike
+  const handleCustomerWaitForMotorbike = (order) => {
+    const proposal = order?.boltFallbackProposal;
+    if (!proposal) return;
+    const propId = proposal.id || order.id;
+    resolvedBoltFallbackIdsRef.current.add(propId);
+    lastOrderMutationTimestampRef.current[order.id] = Date.now();
+    setCustomerDismissedBoltFallbackId(propId);
+
+    const waitingProposal = {
+      ...proposal,
+      status: 'waiting_motorbike',
+      decidedAt: Date.now(),
+    };
+    const waitAlert = '⏳ Waiting for a Bolt Send Motorbike to become available. Tap "Retry Bolt Motorbike" to check again.';
+    const waitRider = {
+      ...(order.boltRider || {}),
+      id: `bolt-wait-bike-${order.id}`,
+      name: 'Waiting for Bolt Motorbike...',
+      vehicle: 'Send Motorbike',
+      avatar: '🏍️',
+      provider: 'bolt-api-error',
+      boltState: 'WAITING_FOR_MOTORBIKE',
+      error: 'Customer chose to wait for a Bolt Motorbike.',
+      boltFallbackProposal: waitingProposal,
+    };
+    const waitPatch = {
+      status: 'Looking for Courier',
+      boltStatus: 'WAITING_FOR_MOTORBIKE',
+      boltProvider: 'bolt-api-error',
+      boltError: 'Waiting for a Bolt Send Motorbike. Tap Retry to check again.',
+      boltRequestedVehicleMode: 'motorbike_only',
+      boltFallbackProposal: waitingProposal,
+      boltRider: waitRider,
+      courierSearching: false,
+      journeyAlert: waitAlert,
+    };
+
+    updateAndPersistOrders((prev) =>
+      prev.map((o) => (o.id === order.id ? { ...o, ...waitPatch } : o))
+    );
+    broadcastLiveEvent('ORDER_UPDATE', { orderId: order.id, ...waitPatch });
+    updateDatabaseOrderStatus(order.id, waitPatch).catch(() => {});
+
+    Alert.alert(
+      'Waiting for Bolt Motorbike 🏍️',
+      'Got it — we kept your original payment intact and will not switch to a car. You or the shop can tap "Retry Bolt Motorbike" whenever you want to check for a nearby rider.'
+    );
   };
 
   const dispatchBoltCourier = (orderId) => {
@@ -20917,17 +21295,20 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         </View>
                       )}
 
-                      {/* Live Bolt Motorbike Status Strip + Call / WhatsApp / SMS / Map / Cancel / Retry */}
-                      {(ord.boltRider?.name || ord.boltProvider === 'bolt-api' || ord.boltProvider === 'bolt-api-error') && ord.status !== 'Cancelled' && (() => {
+                      {/* Live Bolt Motorbike / Car Status Strip + Fallback Banner + Call / WhatsApp / SMS / Map / Cancel / Retry */}
+                      {(ord.boltRider?.name || ord.boltProvider === 'bolt-api' || ord.boltProvider === 'bolt-api-error' || ord.boltProvider === 'bolt-fallback-needed' || ord.boltFallbackProposal?.status === 'pending') && ord.status !== 'Cancelled' && (() => {
                         const bProv = ord.boltProvider || ord.boltRider?.provider;
                         const isBoltApi = bProv === 'bolt-api';
                         const isBoltErr = bProv === 'bolt-api-error';
+                        const hasPendingFb = ord.boltFallbackProposal?.status === 'pending';
                         const bState = String(ord.boltRider?.boltState || ord.boltStatus || '').toUpperCase();
                         const isSearching = isBoltApi && (bState === 'SEARCHING' || ord.boltRider?.isSearchingDriver || !ord.boltRider?.hasRealDriver);
                         const riderPhone = ord.boltRider?.phone || null;
                         const trackingUrl = ord.boltTrackingUrl || ord.boltRider?.trackingUrl || null;
                         const canCancel = isBoltApi && Boolean(ord.boltRideId || ord.boltRider?.rideId) && BOLT_CANCELLABLE_STATES.has(bState);
-                        const canRetry = isBoltErr || (isBoltApi && ['CANCELLED', 'CLIENT_CANCELLED', 'NO_DRIVER_FOUND', 'PAYMENT_BOOKING_FAILED', 'CLIENT_DID_NOT_SHOW'].includes(bState));
+                        const canRetry = isBoltErr || bState === 'WAITING_FOR_MOTORBIKE' || (isBoltApi && ['CANCELLED', 'CLIENT_CANCELLED', 'NO_DRIVER_FOUND', 'PAYMENT_BOOKING_FAILED', 'CLIENT_DID_NOT_SHOW'].includes(bState));
+                        const vehName = String(ord.boltRider?.vehicleOptionName || ord.boltRider?.vehicle || 'Send Motorbike');
+                        const isBikeVeh = vehName.toLowerCase().includes('motorbike') || vehName.toLowerCase().includes('bike') || vehName.toLowerCase().includes('moto');
 
                         return (
                           <View
@@ -20937,9 +21318,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               paddingHorizontal: 10,
                               paddingVertical: 9,
                               borderRadius: 10,
-                              backgroundColor: isBoltErr ? '#FEF2F2' : isBoltApi ? '#ECFDF5' : '#FFFBEB',
+                              backgroundColor: hasPendingFb ? '#FFFBEB' : isBoltErr ? '#FEF2F2' : isBoltApi ? '#ECFDF5' : '#FFFBEB',
                               borderWidth: 1,
-                              borderColor: isBoltErr ? '#FCA5A5' : isBoltApi ? '#6EE7B7' : '#FDE68A',
+                              borderColor: hasPendingFb ? '#F59E0B' : isBoltErr ? '#FCA5A5' : isBoltApi ? '#6EE7B7' : '#FDE68A',
                               gap: 7,
                             }}
                           >
@@ -20950,19 +21331,21 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                     paddingHorizontal: 7,
                                     paddingVertical: 2,
                                     borderRadius: 6,
-                                    backgroundColor: isBoltErr ? '#DC2626' : isSearching ? '#2563EB' : isBoltApi ? '#059669' : '#D97706',
+                                    backgroundColor: hasPendingFb ? '#D97706' : isBoltErr ? '#DC2626' : isSearching ? '#2563EB' : isBoltApi ? '#059669' : '#D97706',
                                   }}
                                 >
                                   <Text style={{ color: '#FFFFFF', fontSize: 9.5, fontWeight: '900' }}>
-                                    {isBoltErr
-                                      ? '⚠️ BOLT DISPATCH ERROR'
-                                      : isBoltApi
-                                        ? (ord.boltRider?.isSandbox ? '🟢 BOLT SANDBOX' : isSearching ? '🔍 BOLT LIVE • SEARCHING' : '🟢 BOLT LIVE • MOTORBIKE')
-                                        : '🟡 SIMULATED FLEET'}
+                                    {hasPendingFb
+                                      ? '🚗 VEHICLE OPTION READY'
+                                      : isBoltErr
+                                        ? '⚠️ BOLT DISPATCH UPDATE'
+                                        : isBoltApi
+                                          ? (ord.boltRider?.isSandbox ? '🟢 BOLT SANDBOX' : isSearching ? '🔍 BOLT LIVE • SEARCHING' : isBikeVeh ? '🟢 BOLT LIVE • MOTORBIKE' : '🟢 BOLT LIVE • CAR')
+                                          : '🟡 SIMULATED FLEET'}
                                   </Text>
                                 </View>
                                 <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F172A', flexShrink: 1 }}>
-                                  🏍️ {ord.boltRider?.name || 'Bolt Motorbike'}
+                                  {isBikeVeh ? '🏍️' : '🚗'} {ord.boltRider?.name || 'Bolt Courier'}
                                   {ord.boltRider?.plate ? ` • ${ord.boltRider.plate}` : ''}
                                 </Text>
                               </View>
@@ -20974,13 +21357,34 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               ) : null}
                             </View>
 
-                            {isBoltApi && (
+                            {hasPendingFb && (
+                              <View style={{ gap: 6 }}>
+                                <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#92400E', lineHeight: 16 }}>
+                                  No Bolt Motorbike nearby. {ord.boltFallbackProposal.vehicleLabel} is available for {formatNaira(ord.boltFallbackProposal.updatedCustomerFee)}
+                                  {Number(ord.boltFallbackProposal.priceDiff) < 0
+                                    ? ` (${formatNaira(Math.abs(Number(ord.boltFallbackProposal.priceDiff)))} wallet refund!)`
+                                    : Number(ord.boltFallbackProposal.priceDiff) > 0
+                                      ? ` (+${formatNaira(Number(ord.boltFallbackProposal.priceDiff))} extra)`
+                                      : ' (no extra charge)'}.
+                                </Text>
+                                <TouchableOpacity
+                                  onPress={() => setCustomerDismissedBoltFallbackId(null)}
+                                  style={{ backgroundColor: '#D97706', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, alignSelf: 'flex-start' }}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '900' }}>
+                                    🚗 Review & Decide (Accept / Wait for Bike) ➔
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                            )}
+
+                            {!hasPendingFb && isBoltApi && (
                               <Text style={{ fontSize: 11, fontWeight: '700', color: '#065F46' }}>
                                 Status: {formatBoltStateLabel(bState)}
                                 {ord.boltRider?.vehicle ? ` • ${ord.boltRider.vehicle}` : ''}
                               </Text>
                             )}
-                            {isBoltErr && (ord.boltError || ord.boltRider?.error) ? (
+                            {!hasPendingFb && isBoltErr && (ord.boltError || ord.boltRider?.error) ? (
                               <Text style={{ fontSize: 11, fontWeight: '700', color: '#991B1B' }}>
                                 {ord.boltError || ord.boltRider?.error}
                               </Text>
@@ -21030,7 +21434,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 <TouchableOpacity
                                   onPress={() => {
                                     const retryStops = Array.isArray(ord.stops) && ord.stops.length > 0 ? ord.stops : [ord.storeLocation].filter(Boolean);
-                                    dispatchLiveBoltForOrder(ord, retryStops, ord.storeName).catch((err) => {
+                                    dispatchLiveBoltForOrder(ord, retryStops, ord.storeName, 'motorbike_only').catch((err) => {
                                       console.warn('[Bolt Retry Error]', err);
                                     });
                                   }}
@@ -22322,8 +22726,25 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     <Text style={styles.billVal}>{formatNaira(cartSubtotal)}</Text>
                   </View>
                   <View style={styles.billRow}>
-                    <Text style={styles.billLabel}>Base Courier Delivery</Text>
-                    <Text style={styles.billVal}>{formatNaira(baseCourierFee)}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                      <Text style={styles.billLabel}>
+                        {hasLiveBoltPrice
+                          ? selectedBoltCheckoutVehicle === 'parcelCar'
+                            ? 'Live Bolt Send (Parcel Car)'
+                            : selectedBoltCheckoutVehicle === 'passengerCar'
+                              ? 'Live Bolt Car (Parcel Only)'
+                              : 'Live Bolt Motorbike Delivery'
+                          : 'Base Courier Delivery'}
+                      </Text>
+                      {isFetchingBoltQuote && selectedDeliveryTier === 'bolt' && (
+                        <ActivityIndicator size="small" color={COLORS.emeraldPrimary} />
+                      )}
+                    </View>
+                    <Text style={styles.billVal}>
+                      {isFetchingBoltQuote && selectedDeliveryTier === 'bolt' && !hasLiveBoltPrice
+                        ? 'Estimating...'
+                        : formatNaira(baseCourierFee)}
+                    </Text>
                   </View>
                   {multiStopCount > 0 && (
                     <View style={styles.billRow}>
@@ -22333,7 +22754,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         </Text>
                       </View>
                       <Text style={[styles.billVal, { color: COLORS.emeraldPrimary, fontWeight: '800' }]}>
-                        +{formatNaira(multiStopSurcharge)}
+                        {hasLiveBoltPrice ? 'Included in Bolt Fare ✓' : `+${formatNaira(multiStopSurcharge)}`}
                       </Text>
                     </View>
                   )}
@@ -22847,7 +23268,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     Direct dispatch to your pinned GPS location
                   </Text>
 
-                  {/* Option 1: Bolt Express Motorbike */}
+                  {/* Option 1: Bolt Express Motorbike (with Live Pricing & 3-Tier Fallback Selection) */}
                   <TouchableOpacity
                     style={[
                       styles.deliveryTierOption,
@@ -22859,23 +23280,172 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     <View style={styles.deliveryTierTopRow}>
                       <View style={{ flexDirection: 'row', alignItems: 'flex-start', flex: 1, flexShrink: 1, marginRight: 8 }}>
                         <View style={styles.boltIconBadge}>
-                          <Text style={{ fontSize: 16 }}>🟢</Text>
+                          <Text style={{ fontSize: 16 }}>
+                            {selectedBoltCheckoutVehicle === 'motorbike' ? '🏍️' : '🚗'}
+                          </Text>
                         </View>
                         <View style={{ marginLeft: 10, flex: 1, flexShrink: 1 }}>
                           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
-                            <Text style={styles.deliveryTierTitle} numberOfLines={2}>Bolt Express Motorbike</Text>
+                            <Text style={styles.deliveryTierTitle} numberOfLines={2}>
+                              {selectedBoltCheckoutVehicle === 'parcelCar'
+                                ? 'Bolt Send (Parcel Car)'
+                                : selectedBoltCheckoutVehicle === 'passengerCar'
+                                  ? 'Bolt Car (Parcel Only)'
+                                  : 'Bolt Express Motorbike'}
+                            </Text>
                             <View style={styles.boltFastestBadge}>
-                              <Text style={styles.boltFastestText}>FASTEST</Text>
+                              <Text style={styles.boltFastestText}>
+                                {hasLiveBoltPrice ? 'LIVE FARE' : 'FASTEST'}
+                              </Text>
                             </View>
                           </View>
-                          <Text style={styles.deliveryTierTime}>15–25 mins • Powered by Bolt Delivery</Text>
+                          <Text style={styles.deliveryTierTime}>
+                            {isFetchingBoltQuote && !boltCardDisplayTier
+                              ? 'Fetching real-time Abuja Bolt fare...'
+                              : boltCardDisplayTier?.etaMinutes
+                                ? `~${boltCardDisplayTier.etaMinutes} mins pickup • Live Bolt ${boltCardDisplayTier.vehicleOptionName || 'Motorbike'}`
+                                : '15–25 mins • Powered by Bolt Delivery'}
+                          </Text>
                         </View>
                       </View>
-                      <Text style={styles.deliveryTierPrice}>{formatNaira(1200)}</Text>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={styles.deliveryTierPrice}>
+                          {isFetchingBoltQuote && !boltCardDisplayTier
+                            ? '...'
+                            : formatNaira(boltCardDisplayPrice)}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => setBoltQuoteRefreshNonce((n) => n + 1)}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          style={{ marginTop: 3 }}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: COLORS.emeraldPrimary }}>
+                            {isFetchingBoltQuote ? 'Updating...' : '🔄 Refresh Fare'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                     <Text style={styles.deliveryTierPerks}>
-                      ⚡ Rapid motorbike courier • Live in-app rider GPS tracking &amp; call
+                      ⚡ Real-time Bolt Abuja pricing • Live rider GPS tracking, phone call &amp; WhatsApp
                     </Text>
+
+                    {/* 3-Tier Live Availability Fallback Banner inside Cart when Motorbike is unavailable */}
+                    {selectedDeliveryTier === 'bolt' && liveBoltQuote?.success && !liveBoltQuote.motorbike && (
+                      <View
+                        style={{
+                          marginTop: 10,
+                          padding: 10,
+                          borderRadius: 10,
+                          backgroundColor: '#FFFBEB',
+                          borderWidth: 1,
+                          borderColor: '#F59E0B',
+                          gap: 8,
+                        }}
+                      >
+                        {liveBoltQuote.parcelCar ? (
+                          <>
+                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E', lineHeight: 16 }}>
+                              ⚠️ No Bolt Send Motorbike nearby right now. Bolt Send (Parcel Car) is available in ~{liveBoltQuote.parcelCar.etaMinutes || 10} mins for {formatNaira(liveBoltQuote.parcelCar.customerPrice)}.
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                              <TouchableOpacity
+                                onPress={() => setSelectedBoltCheckoutVehicle('parcelCar')}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  backgroundColor: selectedBoltCheckoutVehicle === 'parcelCar' ? COLORS.emeraldDeep : '#FFFFFF',
+                                  borderWidth: 1,
+                                  borderColor: COLORS.emeraldDeep,
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: selectedBoltCheckoutVehicle === 'parcelCar' ? '#FFFFFF' : COLORS.emeraldDeep }}>
+                                  {selectedBoltCheckoutVehicle === 'parcelCar' ? '✓ ' : ''}🚗 Use Bolt Send Car ({formatNaira(liveBoltQuote.parcelCar.customerPrice)})
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => setSelectedBoltCheckoutVehicle('motorbike')}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  backgroundColor: selectedBoltCheckoutVehicle === 'motorbike' ? '#D97706' : '#FFFFFF',
+                                  borderWidth: 1,
+                                  borderColor: '#D97706',
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: selectedBoltCheckoutVehicle === 'motorbike' ? '#FFFFFF' : '#92400E' }}>
+                                  {selectedBoltCheckoutVehicle === 'motorbike' ? '✓ ' : ''}🏍️ Wait for Motorbike
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </>
+                        ) : liveBoltQuote.passengerCar ? (
+                          <>
+                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E', lineHeight: 16 }}>
+                              ⚠️ No Bolt Motorbike or Parcel Car available nearby right now. A Bolt Car (Parcel Delivery Only — No Passenger) is available in ~{liveBoltQuote.passengerCar.etaMinutes || 6} mins for {formatNaira(liveBoltQuote.passengerCar.customerPrice)}.
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                              <TouchableOpacity
+                                onPress={() => setSelectedBoltCheckoutVehicle('passengerCar')}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  backgroundColor: selectedBoltCheckoutVehicle === 'passengerCar' ? COLORS.emeraldDeep : '#FFFFFF',
+                                  borderWidth: 1,
+                                  borderColor: COLORS.emeraldDeep,
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: selectedBoltCheckoutVehicle === 'passengerCar' ? '#FFFFFF' : COLORS.emeraldDeep }}>
+                                  {selectedBoltCheckoutVehicle === 'passengerCar' ? '✓ ' : ''}🚕 Accept Bolt Car ({formatNaira(liveBoltQuote.passengerCar.customerPrice)})
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => setSelectedBoltCheckoutVehicle('motorbike')}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  backgroundColor: selectedBoltCheckoutVehicle === 'motorbike' ? '#D97706' : '#FFFFFF',
+                                  borderWidth: 1,
+                                  borderColor: '#D97706',
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: selectedBoltCheckoutVehicle === 'motorbike' ? '#FFFFFF' : '#92400E' }}>
+                                  {selectedBoltCheckoutVehicle === 'motorbike' ? '✓ ' : ''}🏍️ Wait for Motorbike
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </>
+                        ) : (
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#92400E', lineHeight: 16 }}>
+                            ⚠️ No Bolt Motorbike or Car is nearby right now. Tap Refresh Fare or continue — we will check again when your shop packs your order.
+                          </Text>
+                        )}
+                      </View>
+                    )}
+
+                    {/* Allow switching back to Motorbike if user previously picked a fallback and a Motorbike is now live */}
+                    {selectedDeliveryTier === 'bolt' && liveBoltQuote?.success && liveBoltQuote.motorbike && selectedBoltCheckoutVehicle !== 'motorbike' && (
+                      <TouchableOpacity
+                        onPress={() => setSelectedBoltCheckoutVehicle('motorbike')}
+                        style={{
+                          marginTop: 8,
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          backgroundColor: '#ECFDF5',
+                          borderWidth: 1,
+                          borderColor: '#6EE7B7',
+                          alignSelf: 'flex-start',
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#065F46' }}>
+                          🏍️ Switch back to Send Motorbike ({formatNaira(liveBoltQuote.motorbike.customerPrice)})
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </TouchableOpacity>
 
                   {/* Option 2: GETIT Concierge Direct */}
@@ -23225,6 +23795,18 @@ Support: help@getit.ng | Abuja, Nigeria`;
               <Text style={styles.paystackBadge}>SECURE NIGERIAN CHECKOUT</Text>
               <Text style={styles.paystackTitle}>GETIT Pay Direct</Text>
               <Text style={styles.paystackAmount}>{formatNaira(cartTotal)}</Text>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569', marginTop: 4, textAlign: 'center' }}>
+                Items {formatNaira(cartSubtotal)} •{' '}
+                {selectedDeliveryTier === 'bolt'
+                  ? selectedBoltCheckoutVehicle === 'parcelCar'
+                    ? 'Bolt Send Car'
+                    : selectedBoltCheckoutVehicle === 'passengerCar'
+                      ? 'Bolt Car (Parcel Only)'
+                      : 'Bolt Motorbike'
+                  : 'GETIT Concierge'}{' '}
+                {formatNaira(deliveryFee)}
+                {conciergeFee > 0 ? ` • Packaging ${formatNaira(conciergeFee)}` : ''}
+              </Text>
             </View>
 
             <View style={styles.paystackBody}>
@@ -24425,10 +25007,11 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               {isReady && (() => {
                                 const mProv = ord.boltProvider || ord.boltRider?.provider;
                                 const mState = String(ord.boltRider?.boltState || ord.boltStatus || '').toUpperCase();
+                                const mHasPendingFb = ord.boltFallbackProposal?.status === 'pending';
                                 const mRiderPhone = ord.boltRider?.phone || null;
                                 const mTrackingUrl = ord.boltTrackingUrl || ord.boltRider?.trackingUrl || null;
                                 const mCanCancel = mProv === 'bolt-api' && Boolean(ord.boltRideId || ord.boltRider?.rideId) && BOLT_CANCELLABLE_STATES.has(mState);
-                                const mCanRetry = mProv === 'bolt-api-error' || (mProv === 'bolt-api' && ['CANCELLED', 'CLIENT_CANCELLED', 'NO_DRIVER_FOUND', 'PAYMENT_BOOKING_FAILED', 'CLIENT_DID_NOT_SHOW'].includes(mState));
+                                const mCanRetry = mProv === 'bolt-api-error' || mHasPendingFb || mState === 'WAITING_FOR_MOTORBIKE' || (mProv === 'bolt-api' && ['CANCELLED', 'CLIENT_CANCELLED', 'NO_DRIVER_FOUND', 'PAYMENT_BOOKING_FAILED', 'CLIENT_DID_NOT_SHOW'].includes(mState));
 
                                 return (
                                   <View style={{ width: '100%' }}>
@@ -24440,11 +25023,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                                     <View style={styles.mAutonomousRiderStatusBox}>
                                       <Text style={styles.mAutonomousRiderStatusText}>
-                                        {mProv === 'bolt-api-error'
-                                          ? `⚠️ Bolt Motorbike dispatch error: ${ord.boltError || ord.boltRider?.error || 'Unavailable'}`
-                                          : mProv === 'bolt-api'
-                                            ? `🏍️ Bolt Live (${ord.boltTrackingCode || ord.boltRider?.trackingCode || 'BOLT'}): ${formatBoltStateLabel(mState)}${ord.boltRider?.hasRealDriver ? ` • ${ord.boltRider.name}${ord.boltRider.plate ? ` (${ord.boltRider.plate})` : ''}` : ''}`
-                                            : '🏍️ Courier collects and confirms pickup automatically.'}
+                                        {mHasPendingFb
+                                          ? `⏳ No Bolt Motorbike nearby — waiting for customer to accept ${ord.boltFallbackProposal.vehicleLabel} (${formatNaira(ord.boltFallbackProposal.updatedCustomerFee)}) or wait for a motorbike.`
+                                          : mProv === 'bolt-api-error'
+                                            ? `⚠️ Bolt dispatch update: ${ord.boltError || ord.boltRider?.error || 'Unavailable'}`
+                                            : mProv === 'bolt-api'
+                                              ? `${String(ord.boltRider?.vehicleOptionName || '').toLowerCase().includes('bike') || !ord.boltRider?.vehicleOptionName ? '🏍️' : '🚗'} Bolt Live (${ord.boltTrackingCode || ord.boltRider?.trackingCode || 'BOLT'}): ${formatBoltStateLabel(mState)}${ord.boltRider?.hasRealDriver ? ` • ${ord.boltRider.name}${ord.boltRider.plate ? ` (${ord.boltRider.plate})` : ''}` : ''}`
+                                              : '🏍️ Courier collects and confirms pickup automatically.'}
                                       </Text>
                                     </View>
 
@@ -24486,7 +25071,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                         <TouchableOpacity
                                           onPress={() => {
                                             const retryStops = Array.isArray(ord.stops) && ord.stops.length > 0 ? ord.stops : [currentMerchantStore].filter(Boolean);
-                                            dispatchLiveBoltForOrder(ord, retryStops, currentMerchantStore?.name || ord.storeName).catch((err) => {
+                                            dispatchLiveBoltForOrder(ord, retryStops, currentMerchantStore?.name || ord.storeName, 'motorbike_only').catch((err) => {
                                               console.warn('[Bolt Merchant Retry Error]', err);
                                             });
                                           }}
@@ -29760,6 +30345,274 @@ Support: help@getit.ng | Abuja, Nigeria`;
               </TouchableOpacity>
             </View>
           </View>
+        </SafeAreaView>
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* --- CUSTOMER BOLT VEHICLE FALLBACK APPROVAL MODAL (TIER 2 / TIER 3) --- */}
+      {/* ========================================================================= */}
+      <Modal
+        visible={
+          Boolean(pendingBoltFallbackOrder) &&
+          appMode === 'customer' &&
+          customerDismissedBoltFallbackId !==
+            (pendingBoltFallbackOrder?.boltFallbackProposal?.id || pendingBoltFallbackOrder?.id)
+        }
+        animationType="slide"
+        transparent={false}
+        onRequestClose={() => {
+          if (pendingBoltFallbackOrder) {
+            setCustomerDismissedBoltFallbackId(
+              pendingBoltFallbackOrder?.boltFallbackProposal?.id || pendingBoltFallbackOrder?.id
+            );
+          }
+        }}
+      >
+        <SafeAreaView style={styles.modalSafeArea}>
+          <StatusBar barStyle="light-content" backgroundColor={COLORS.emeraldDeep} />
+          {(() => {
+            if (!pendingBoltFallbackOrder?.boltFallbackProposal) return null;
+            const fb = pendingBoltFallbackOrder.boltFallbackProposal;
+            const fbId = fb.id || pendingBoltFallbackOrder.id;
+            const paidFee = Number(fb.paidDeliveryFee ?? pendingBoltFallbackOrder.deliveryFee ?? 0);
+            const updatedFee = Number(fb.updatedCustomerFee ?? paidFee);
+            const priceDiff = Number(fb.priceDiff ?? (updatedFee - paidFee));
+            const isCheaper = priceDiff < 0;
+            const isMoreExpensive = priceDiff > 0;
+            const isSamePrice = priceDiff === 0;
+            const isPassenger = Boolean(fb.isPassengerCar);
+
+            return (
+              <View style={{ flex: 1, backgroundColor: COLORS.beigeBg }}>
+                {/* Header */}
+                <View style={styles.modalHeader}>
+                  <TouchableOpacity
+                    style={styles.modalBackBtn}
+                    onPress={() => setCustomerDismissedBoltFallbackId(fbId)}
+                  >
+                    <Text style={styles.modalBackBtnText}>✕ Later</Text>
+                  </TouchableOpacity>
+                  <View style={{ alignItems: 'center', flex: 1 }}>
+                    <Text style={styles.modalHeaderTitle}>🚗 Delivery Vehicle Option</Text>
+                    <Text style={styles.modalHeaderSubtitle} numberOfLines={1}>
+                      Order #{pendingBoltFallbackOrder.id} • {fb.shopName || pendingBoltFallbackOrder.storeName}
+                    </Text>
+                  </View>
+                  <View style={{ width: 60 }} />
+                </View>
+
+                <ScrollView
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{ padding: 18, paddingBottom: 40 }}
+                >
+                  {/* Availability Notice Card */}
+                  <View
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 14,
+                      padding: 16,
+                      marginBottom: 14,
+                      borderLeftWidth: 5,
+                      borderLeftColor: '#F59E0B',
+                      shadowColor: '#000',
+                      shadowOffset: { width: 0, height: 2 },
+                      shadowOpacity: 0.05,
+                      shadowRadius: 3,
+                      elevation: 2,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A', marginBottom: 4 }}>
+                      {isPassenger
+                        ? 'No Motorbike or Parcel Car Available Right Now'
+                        : 'No Bolt Send Motorbike Available Right Now'}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: '#475569', lineHeight: 19 }}>
+                      {isPassenger
+                        ? `No Bolt motorbike or parcel delivery car is currently available near ${fb.shopName || 'the pickup shop'}. A nearby Bolt Car can deliver your parcel directly (no passenger) so you get your items without waiting.`
+                        : `No Bolt motorbike rider is currently available near ${fb.shopName || 'the pickup shop'}. A Bolt Send parcel delivery car is ready to pick up your order right now.`}
+                    </Text>
+                  </View>
+
+                  {/* GETIT Wallet Balance Card */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      backgroundColor: '#F0FDF4',
+                      borderWidth: 1.5,
+                      borderColor: '#BBF7D0',
+                      borderRadius: 14,
+                      padding: 14,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 22, marginRight: 10 }}>💳</Text>
+                      <View>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: COLORS.emeraldDeep, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                          GETIT Wallet Balance
+                        </Text>
+                        <Text style={{ fontSize: 16, fontWeight: '800', color: '#064E3B' }}>
+                          {formatNaira(customerWalletBalance)}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.emeraldDeep }}>
+                        Instant Adjustment
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Offered Vehicle Card */}
+                  <View
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderWidth: 1.5,
+                      borderColor: '#A7F3D0',
+                      borderRadius: 16,
+                      padding: 16,
+                      marginBottom: 16,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                      <View style={{ backgroundColor: isPassenger ? '#FEF3C7' : '#ECFDF5', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
+                        <Text style={{ fontSize: 10.5, fontWeight: '900', color: isPassenger ? '#92400E' : '#065F46' }}>
+                          {isPassenger ? 'LAST-RESORT OPTION • PARCEL ONLY' : 'PARCEL DELIVERY CAR'}
+                        </Text>
+                      </View>
+                      {fb.etaMinutes ? (
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.emeraldDeep }}>
+                          ⏱️ ~{fb.etaMinutes} mins pickup
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F172A', marginBottom: 4 }}>
+                      {isPassenger ? '🚕' : '🚗'} {fb.vehicleLabel}
+                    </Text>
+
+                    {isPassenger && (
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#92400E', marginBottom: 10, lineHeight: 17 }}>
+                        ℹ️ Driver note automatically states: "PARCEL DELIVERY ONLY (NO PASSENGER)".
+                      </Text>
+                    )}
+
+                    {/* Price Comparison Table */}
+                    <View style={{ borderTopWidth: 1, borderTopColor: '#E2E8F0', paddingTop: 10, marginTop: 6, gap: 6 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 13, color: '#64748B', fontWeight: '600' }}>Delivery Fee Already Paid</Text>
+                        <Text style={{ fontSize: 13, color: '#334155', fontWeight: '700' }}>{formatNaira(paidFee)}</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 13.5, color: '#0F172A', fontWeight: '800' }}>Updated {fb.vehicleOptionName || 'Car'} Fare</Text>
+                        <Text style={{ fontSize: 15, color: COLORS.emeraldDeep, fontWeight: '900' }}>{formatNaira(updatedFee)}</Text>
+                      </View>
+                    </View>
+
+                    {/* Difference Banner */}
+                    {isCheaper && (
+                      <View
+                        style={{
+                          marginTop: 12,
+                          backgroundColor: '#ECFDF5',
+                          borderWidth: 1,
+                          borderColor: '#6EE7B7',
+                          borderRadius: 10,
+                          padding: 11,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#065F46', lineHeight: 18 }}>
+                          🎉 Good news! This car fare is {formatNaira(Math.abs(priceDiff))} cheaper — accepting will instantly refund {formatNaira(Math.abs(priceDiff))} to your GETIT Wallet!
+                        </Text>
+                      </View>
+                    )}
+
+                    {isMoreExpensive && (
+                      <View
+                        style={{
+                          marginTop: 12,
+                          backgroundColor: '#FFFBEB',
+                          borderWidth: 1,
+                          borderColor: '#FDE68A',
+                          borderRadius: 10,
+                          padding: 11,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#92400E', lineHeight: 18 }}>
+                          ➕ This vehicle costs {formatNaira(priceDiff)} more than what you paid. Accepting deducts {formatNaira(priceDiff)} from your GETIT Wallet.
+                        </Text>
+                      </View>
+                    )}
+
+                    {isSamePrice && (
+                      <View
+                        style={{
+                          marginTop: 12,
+                          backgroundColor: '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          borderRadius: 10,
+                          padding: 11,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#334155', lineHeight: 18 }}>
+                          ✓ Exact same delivery price — no extra charge!
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Action 1: Accept Fallback Vehicle */}
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: COLORS.emeraldDeep,
+                      borderRadius: 14,
+                      paddingVertical: 16,
+                      paddingHorizontal: 16,
+                      alignItems: 'center',
+                      marginBottom: 12,
+                      shadowColor: COLORS.emeraldDeep,
+                      shadowOffset: { width: 0, height: 4 },
+                      shadowOpacity: 0.25,
+                      shadowRadius: 6,
+                      elevation: 4,
+                    }}
+                    onPress={() => handleCustomerAcceptBoltFallback(pendingBoltFallbackOrder)}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#FFFFFF', textAlign: 'center' }}>
+                      {isCheaper
+                        ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Refund ${formatNaira(Math.abs(priceDiff))} to Wallet)`
+                        : isMoreExpensive
+                          ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Pay +${formatNaira(priceDiff)})`
+                          : `✅ Accept ${fb.vehicleOptionName || 'Car'} (No Extra Charge)`}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {/* Action 2: Keep Waiting for Motorbike */}
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderWidth: 1.5,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 14,
+                      paddingVertical: 15,
+                      paddingHorizontal: 16,
+                      alignItems: 'center',
+                    }}
+                    onPress={() => handleCustomerWaitForMotorbike(pendingBoltFallbackOrder)}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: '#334155', textAlign: 'center' }}>
+                      ⏳ Keep Waiting for Bolt Motorbike
+                    </Text>
+                  </TouchableOpacity>
+                </ScrollView>
+              </View>
+            );
+          })()}
         </SafeAreaView>
       </Modal>
 

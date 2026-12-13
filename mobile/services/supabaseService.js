@@ -222,6 +222,13 @@ export async function createDatabaseOrder(order) {
     roadPointIndex: Number(order.roadPointIndex) || 0,
     legStartedAt: order.status === 'On the Way' ? (Number(order.legStartedAt) || Date.now()) : (Number(order.legStartedAt) || 0),
     journeyAlert: order.journeyAlert || null,
+    paidDeliveryFee: order.paidDeliveryFee !== undefined ? Number(order.paidDeliveryFee) : (Number(order.deliveryFee) || 1200),
+    boltRequestedVehicleMode: order.boltRequestedVehicleMode || 'motorbike_only',
+    boltFallbackProposal: order.boltFallbackProposal || null,
+    provider: order.boltProvider || baseRider.provider || null,
+    rideId: order.boltRideId || baseRider.rideId || null,
+    isSandbox: order.boltIsSandbox !== undefined ? Boolean(order.boltIsSandbox) : Boolean(baseRider.isSandbox),
+    trackingUrl: order.boltTrackingUrl || baseRider.trackingUrl || null,
   };
 
   const firstStop = (order.stops && order.stops[0]) ? order.stops[0] : null;
@@ -353,6 +360,27 @@ export async function updateDatabaseOrderStatus(orderId, updates) {
       ...(updates.boltRider || {}),
       replacementProposal: resolveProposalMerge(existingRider.replacementProposal, updates.replacementProposal),
       outOfStockProposal: resolveProposalMerge(existingRider.outOfStockProposal, updates.outOfStockProposal),
+      boltFallbackProposal: resolveProposalMerge(
+        existingRider.boltFallbackProposal,
+        updates.boltFallbackProposal !== undefined ? updates.boltFallbackProposal : updates.boltRider?.boltFallbackProposal
+      ),
+      paidDeliveryFee:
+        updates.paidDeliveryFee !== undefined
+          ? Number(updates.paidDeliveryFee)
+          : (existingRider.paidDeliveryFee ?? null),
+      boltRequestedVehicleMode:
+        updates.boltRequestedVehicleMode !== undefined
+          ? updates.boltRequestedVehicleMode
+          : (existingRider.boltRequestedVehicleMode || 'motorbike_only'),
+      provider: updates.boltProvider !== undefined ? updates.boltProvider : (updates.boltRider?.provider || existingRider.provider || null),
+      rideId: updates.boltRideId !== undefined ? updates.boltRideId : (updates.boltRider?.rideId || existingRider.rideId || null),
+      isSandbox:
+        updates.boltIsSandbox !== undefined
+          ? Boolean(updates.boltIsSandbox)
+          : (updates.boltRider?.isSandbox !== undefined ? Boolean(updates.boltRider.isSandbox) : Boolean(existingRider.isSandbox)),
+      trackingCode: updates.boltTrackingCode !== undefined ? updates.boltTrackingCode : (updates.boltRider?.trackingCode || existingRider.trackingCode || null),
+      trackingUrl: updates.boltTrackingUrl !== undefined ? updates.boltTrackingUrl : (updates.boltRider?.trackingUrl || existingRider.trackingUrl || null),
+      boltError: updates.boltError !== undefined ? updates.boltError : (updates.boltRider?.error || existingRider.boltError || null),
       stops: updates.stops !== undefined ? updates.stops : (existingRider.stops || []),
       journeyAlert: updates.journeyAlert !== undefined ? updates.journeyAlert : existingRider.journeyAlert,
       currentStopIndex: updates.currentStopIndex !== undefined ? updates.currentStopIndex : (existingRider.currentStopIndex || 0),
@@ -372,12 +400,17 @@ export async function updateDatabaseOrderStatus(orderId, updates) {
       snappedWaypoints: updates.snappedWaypoints !== undefined ? updates.snappedWaypoints : (updates.boltRider?.snappedWaypoints || existingRider.snappedWaypoints || []),
     };
 
+    const isLiveBoltManaged =
+      mergedRider.provider === 'bolt-api' ||
+      mergedRider.provider === 'bolt-api-error' ||
+      mergedRider.provider === 'bolt-fallback-needed';
+
     if (!updates.boltRider && !existingRider.name && updates.status !== 'On the Way') {
       delete mergedRider.name;
       delete mergedRider.phone;
       delete mergedRider.vehicle;
       delete mergedRider.plate;
-    } else if (updates.status === 'On the Way' && (!mergedRider.name || !mergedRider.phone)) {
+    } else if (!isLiveBoltManaged && updates.status === 'On the Way' && (!mergedRider.name || !mergedRider.phone)) {
       mergedRider.id = mergedRider.id || 'bolt-rider-01';
       mergedRider.name = 'Musa Ibrahim';
       mergedRider.phone = '+234 803 294 1194';
@@ -388,6 +421,7 @@ export async function updateDatabaseOrderStatus(orderId, updates) {
     }
 
     dbUpdates.bolt_rider = mergedRider;
+    if (updates.boltTrackingCode !== undefined) dbUpdates.bolt_tracking_code = updates.boltTrackingCode;
     if (updates.items !== undefined) dbUpdates.items = updates.items;
     if (updates.subtotal !== undefined) dbUpdates.subtotal = updates.subtotal;
     if (updates.total !== undefined) dbUpdates.total = updates.total;
@@ -627,28 +661,62 @@ export async function getDatabaseOrders() {
         vendorPayout: Number(item.vendor_payout) || Math.round((Number(item.total) || 0) * 0.9),
         deliveryPartner: item.delivery_partner || 'bolt',
         deliveryFee: Number(item.delivery_fee) || 1200,
+        paidDeliveryFee: riderMeta.paidDeliveryFee !== undefined && riderMeta.paidDeliveryFee !== null ? Number(riderMeta.paidDeliveryFee) : (Number(item.delivery_fee) || 1200),
+        boltRequestedVehicleMode: riderMeta.boltRequestedVehicleMode || 'motorbike_only',
+        boltFallbackProposal: riderMeta.boltFallbackProposal || null,
+        boltRideId: riderMeta.rideId || null,
+        boltProvider: riderMeta.provider || null,
+        boltIsSandbox: Boolean(riderMeta.isSandbox),
+        boltTrackingUrl: riderMeta.trackingUrl || null,
+        boltError: riderMeta.boltError || riderMeta.error || null,
         conciergeFee: Number(item.concierge_fee) || 0,
         boltStatus: item.bolt_status || 'PENDING_STORE_READY',
-        boltTrackingCode: item.bolt_tracking_code || `BOLT-ABJ-${item.id ? String(item.id).replace(/\D/g, '').slice(-5) : '89412'}`,
-        boltRider: (normalizedStatus === 'On the Way' || normalizedStatus === 'Delivered') && (riderMeta.name && riderMeta.phone) ? {
-          id: riderMeta.id || 'bolt-rider-01',
-          name: riderMeta.name,
-          phone: riderMeta.phone,
-          rating: riderMeta.rating || '4.95',
-          trips: riderMeta.trips || 1420,
-          vehicle: riderMeta.vehicle || 'Bajaj Boxer 150 (Red)',
-          plate: riderMeta.plate || 'ABJ-492-KW',
-          avatar: riderMeta.avatar || '🛵',
-        } : (normalizedStatus === 'On the Way' ? {
-          id: 'bolt-rider-01',
-          name: 'Musa Ibrahim',
-          phone: '+234 803 294 1194',
-          rating: '4.95',
-          trips: 1420,
-          vehicle: 'Bajaj Boxer 150 (Red)',
-          plate: 'ABJ-492-KW',
-          avatar: '🛵',
-        } : null),
+        boltTrackingCode: riderMeta.trackingCode || item.bolt_tracking_code || `BOLT-ABJ-${item.id ? String(item.id).replace(/\D/g, '').slice(-5) : '89412'}`,
+        boltRider: (riderMeta.provider === 'bolt-api' || riderMeta.provider === 'bolt-api-error' || riderMeta.provider === 'bolt-fallback-needed')
+          ? {
+              id: riderMeta.id || `bolt-${riderMeta.rideId || item.id}`,
+              name: riderMeta.name || 'Searching for Bolt Motorbike...',
+              phone: riderMeta.phone || null,
+              rating: riderMeta.rating || null,
+              vehicle: riderMeta.vehicle || riderMeta.vehicleOptionName || 'Send Motorbike',
+              plate: riderMeta.plate || null,
+              avatar: riderMeta.avatar || '🏍️',
+              driverPicture: riderMeta.driverPicture || null,
+              provider: riderMeta.provider,
+              isSandbox: Boolean(riderMeta.isSandbox),
+              sandboxUuid: riderMeta.sandboxUuid || null,
+              rideId: riderMeta.rideId || null,
+              trackingCode: riderMeta.trackingCode || item.bolt_tracking_code || null,
+              trackingUrl: riderMeta.trackingUrl || null,
+              boltState: riderMeta.boltState || item.bolt_status || 'SEARCHING',
+              hasRealDriver: Boolean(riderMeta.hasRealDriver),
+              isSearchingDriver: Boolean(riderMeta.isSearchingDriver),
+              isCancellable: riderMeta.isCancellable !== undefined ? Boolean(riderMeta.isCancellable) : true,
+              isTerminal: Boolean(riderMeta.isTerminal),
+              vehicleOptionName: riderMeta.vehicleOptionName || 'Send Motorbike',
+              estimatedPrice: riderMeta.estimatedPrice || null,
+              error: riderMeta.error || riderMeta.boltError || null,
+              boltFallbackProposal: riderMeta.boltFallbackProposal || null,
+            }
+          : (normalizedStatus === 'On the Way' || normalizedStatus === 'Delivered') && (riderMeta.name && riderMeta.phone) ? {
+              id: riderMeta.id || 'bolt-rider-01',
+              name: riderMeta.name,
+              phone: riderMeta.phone,
+              rating: riderMeta.rating || '4.95',
+              trips: riderMeta.trips || 1420,
+              vehicle: riderMeta.vehicle || 'Bajaj Boxer 150 (Red)',
+              plate: riderMeta.plate || 'ABJ-492-KW',
+              avatar: riderMeta.avatar || '🛵',
+            } : (normalizedStatus === 'On the Way' ? {
+              id: 'bolt-rider-01',
+              name: 'Musa Ibrahim',
+              phone: '+234 803 294 1194',
+              rating: '4.95',
+              trips: 1420,
+              vehicle: 'Bajaj Boxer 150 (Red)',
+              plate: 'ABJ-492-KW',
+              avatar: '🛵',
+            } : null),
         boltCoords: item.bolt_coords || (verifiedStops[0] ? { latitude: Number(verifiedStops[0].latitude) || 9.0882, longitude: Number(verifiedStops[0].longitude) || 7.4933 } : { latitude: 9.0882, longitude: 7.4933 }),
         riderOrigin: riderMeta.riderOrigin || null,
         snappedWaypoints: (riderMeta.snappedWaypoints && Array.isArray(riderMeta.snappedWaypoints)) ? riderMeta.snappedWaypoints : [],

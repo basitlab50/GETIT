@@ -173,6 +173,34 @@ export async function estimateBoltRide({ stops, paymentMethods = ['business'], d
   return callBoltProxy('estimate', { stops, paymentMethods, deliveryMode });
 }
 
+export async function getLiveBoltCheckoutQuote({ stops, markupPct = 20 }) {
+  const res = await callBoltProxy('estimate', { stops, deliveryMode: 'quote_all' });
+  const apply = (t) => {
+    if (!t) return null;
+    const raw = Number(t.rawAmount) || 0;
+    return {
+      ...t,
+      rawAmount: raw,
+      customerPrice: raw > 0 ? Math.round(raw * (1 + Number(markupPct || 0) / 100)) : null,
+      markupPct: Number(markupPct || 0),
+    };
+  };
+  const tiers = res?.tierOptions || {};
+  const motorbike = apply(tiers.motorbike);
+  const parcelCar = apply(tiers.parcelCar);
+  const passengerCar = apply(tiers.passengerCar);
+  return {
+    success: true,
+    isSandbox: Boolean(res?.isSandbox),
+    motorbike,
+    parcelCar,
+    passengerCar,
+    recommendedTier: motorbike ? 'motorbike' : parcelCar ? 'parcelCar' : passengerCar ? 'passengerCar' : null,
+    fallbackOffer: !motorbike ? (parcelCar || passengerCar || null) : null,
+    effectiveStops: res?.effectiveStops || stops,
+  };
+}
+
 export async function createBoltRide({
   fareId,
   customerName = 'GETIT Customer',
