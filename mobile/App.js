@@ -1967,6 +1967,8 @@ export default function App() {
   const [customerDismissedReplacementId, setCustomerDismissedReplacementId] = useState(null);
   const [customerDismissedOutOfStockId, setCustomerDismissedOutOfStockId] = useState(null);
   const [selectedAlternativeIndex, setSelectedAlternativeIndex] = useState(0);
+  const [oosLiveBoltQuotes, setOosLiveBoltQuotes] = useState({}); // { [orderId::propId::storeId::mode]: { loading, liveCustomerFee, liveRawAmount, activeTier, quote, error } }
+  const [oosBoltRefreshNonce, setOosBoltRefreshNonce] = useState(0);
   const resolvedProposalIdsRef = useRef(new Set());
   const lastOrderMutationTimestampRef = useRef({});
 
@@ -12565,6 +12567,212 @@ Support: help@getit.ng | Abuja, Nigeria`;
     return alternatives.slice(0, 5);
   };
 
+  // Enrich an Out-of-Stock alternative shop with live Bolt multi-stop / full-transfer pricing
+  const enrichAlternativeWithLiveBolt = (order, proposal, alt) => {
+    if (!order || !proposal || !alt) return alt;
+    const paidDelivery = Number(order.paidDeliveryFee ?? order.deliveryFee ?? 1200);
+    const propKey = proposal.id || 'oos';
+    const multiKey = `${order.id}::${propKey}::${alt.storeId}::multistore`;
+    const fullKey = `${order.id}::${propKey}::${alt.storeId}::full_transfer`;
+    const multiQ = oosLiveBoltQuotes[multiKey] || null;
+    const fullQ = oosLiveBoltQuotes[fullKey] || null;
+
+    let multiStoreExtraDeliveryFee = alt.multiStoreExtraDeliveryFee;
+    let multiStoreTotalDeliveryFee = paidDelivery + alt.multiStoreExtraDeliveryFee;
+    let multiStoreNetDiff = alt.multiStoreNetDiff;
+    let multiBoltExtraBaseFee = alt.boltExtraBaseFee;
+    let multiGetitExtraMargin = alt.getitExtraDeliveryMargin;
+    let isMultiStoreLiveBolt = false;
+
+    if (multiQ && !multiQ.loading && Number(multiQ.liveCustomerFee) > 0) {
+      multiStoreTotalDeliveryFee = Number(multiQ.liveCustomerFee);
+      multiStoreExtraDeliveryFee = multiStoreTotalDeliveryFee - paidDelivery; // positive = top-up, negative = wallet refund!
+      multiStoreNetDiff = alt.itemPriceDiff + multiStoreExtraDeliveryFee;
+      const prevRaw = Number(order.boltQuotedRawAmount) || Math.round(paidDelivery / (1 + boltMarkupPct / 100));
+      multiBoltExtraBaseFee = Number(multiQ.liveRawAmount || 0) - prevRaw;
+      multiGetitExtraMargin = multiStoreExtraDeliveryFee - multiBoltExtraBaseFee;
+      isMultiStoreLiveBolt = true;
+    }
+
+    let fullOrderExtraDeliveryFee = alt.fullOrderExtraDeliveryFee;
+    let fullOrderTotalDeliveryFee = paidDelivery;
+    let fullOrderNetDiff = alt.fullOrderNetDiff;
+    let isFullOrderLiveBolt = false;
+
+    if (fullQ && !fullQ.loading && Number(fullQ.liveCustomerFee) > 0) {
+      fullOrderTotalDeliveryFee = Number(fullQ.liveCustomerFee);
+      fullOrderExtraDeliveryFee = fullOrderTotalDeliveryFee - paidDelivery; // positive = farther shop, negative = closer shop refund!
+      fullOrderNetDiff = alt.fullOrderNetDiff + fullOrderExtraDeliveryFee;
+      isFullOrderLiveBolt = true;
+    }
+
+    return {
+      ...alt,
+      paidDeliveryBaseline: paidDelivery,
+      multiStoreExtraDeliveryFee,
+      multiStoreTotalDeliveryFee,
+      multiStoreNetDiff,
+      boltExtraBaseFee: multiBoltExtraBaseFee,
+      getitExtraDeliveryMargin: multiGetitExtraMargin,
+      isMultiStoreLiveBolt,
+      isMultiStoreBoltLoading: Boolean(multiQ?.loading),
+      multiStoreBoltTier: multiQ?.activeTier || null,
+      multiStoreBoltVehicleMode: multiQ?.requestedDeliveryMode || 'motorbike_only',
+      multiStoreBoltEtaMinutes: multiQ?.etaMinutes || null,
+      fullOrderExtraDeliveryFee,
+      fullOrderTotalDeliveryFee,
+      fullOrderNetDiff,
+      isFullOrderLiveBolt,
+      isFullOrderBoltLoading: Boolean(fullQ?.loading),
+      fullOrderBoltTier: fullQ?.activeTier || null,
+      fullOrderBoltVehicleMode: fullQ?.requestedDeliveryMode || 'motorbike_only',
+      fullOrderBoltEtaMinutes: fullQ?.etaMinutes || null,
+      extraDeliveryFee: alt.isFullTransfer ? fullOrderExtraDeliveryFee : multiStoreExtraDeliveryFee,
+      netDiff: alt.isFullTransfer ? fullOrderNetDiff : multiStoreNetDiff,
+    };
+  };
+
+  // Automatically query live Bolt API for Multi-Store ([Shop 1 -> Shop 2 -> Customer]) & Full Transfer ([Shop 2 -> Customer])
+  // whenever the Out-of-Stock Resolution Modal is visible to the customer!
+  const oosModalIsOpenForCustomer =
+    Boolean(pendingOutOfStockOrder?.outOfStockProposal?.status === 'pending') &&
+    appMode === 'customer' &&
+    (!pendingOutOfStockOrder?.outOfStockProposal?.id ||
+      customerDismissedOutOfStockId !== pendingOutOfStockOrder.outOfStockProposal.id);
+
+  useEffect(() => {
+    if (!oosModalIsOpenForCustomer || !pendingOutOfStockOrder?.outOfStockProposal) return;
+    if (pendingOutOfStockOrder.deliveryPartner && pendingOutOfStockOrder.deliveryPartner !== 'bolt') return;
+
+    const order = pendingOutOfStockOrder;
+    const proposal = order.outOfStockProposal;
+    const alts = getAlternativeShopsForOutOfStock(order, proposal);
+    if (!alts || alts.length === 0) return;
+
+    const destLoc = {
+      latitude: Number(order.deliveryLocation?.latitude ?? order.deliveryLat ?? pinnedLocation?.latitude ?? 9.0882),
+      longitude: Number(order.deliveryLocation?.longitude ?? order.deliveryLng ?? pinnedLocation?.longitude ?? 7.4933),
+    };
+
+    const existingPickupStops = (
+      Array.isArray(order.stops) && order.stops.length > 0
+        ? order.stops
+        : [
+            {
+              storeId: order.storeId,
+              latitude: Number(order.storeLatitude || 9.0765),
+              longitude: Number(order.storeLongitude || 7.4820),
+            },
+          ]
+    ).map((s) => ({
+      latitude: Number(s.latitude ?? s.snappedLatitude ?? 9.0765),
+      longitude: Number(s.longitude ?? s.snappedLongitude ?? 7.4820),
+    }));
+
+    const propKey = proposal.id || 'oos';
+    const tasks = [];
+
+    // Quote top alternatives (prioritizing selected alternative first)
+    const orderedAlts = [...alts];
+    if (selectedAlternativeIndex > 0 && orderedAlts[selectedAlternativeIndex]) {
+      const [picked] = orderedAlts.splice(selectedAlternativeIndex, 1);
+      orderedAlts.unshift(picked);
+    }
+
+    for (const alt of orderedAlts.slice(0, 4)) {
+      const altPoint = {
+        latitude: Number(alt.store?.latitude ?? 9.0765),
+        longitude: Number(alt.store?.longitude ?? 7.4820),
+      };
+
+      if (alt.hasOtherItems) {
+        const mKey = `${order.id}::${propKey}::${alt.storeId}::multistore`;
+        tasks.push({ key: mKey, stops: [...existingPickupStops, altPoint] });
+      }
+      if (alt.canMoveFullOrder) {
+        const fKey = `${order.id}::${propKey}::${alt.storeId}::full_transfer`;
+        tasks.push({ key: fKey, stops: [altPoint] });
+      }
+    }
+
+    if (tasks.length === 0) return;
+
+    let cancelled = false;
+
+    // Mark tasks as loading immediately so customer sees live Bolt fare check
+    setOosLiveBoltQuotes((prev) => {
+      const next = { ...prev };
+      for (const t of tasks) {
+        if (!next[t.key] || oosBoltRefreshNonce > 0) {
+          next[t.key] = { ...(next[t.key] || {}), loading: true, error: null };
+        }
+      }
+      return next;
+    });
+
+    (async () => {
+      await Promise.all(
+        tasks.map(async (t) => {
+          try {
+            const quote = await getLiveBoltCheckoutQuote({
+              stops: t.stops,
+              storeLocation: t.stops[0],
+              deliveryLocation: destLoc,
+              markupPct: boltMarkupPct,
+            });
+            if (cancelled) return;
+            if (quote?.success) {
+              const activeTier = quote.motorbike || quote.parcelCar || quote.passengerCar || null;
+              const requestedDeliveryMode = quote.motorbike
+                ? 'motorbike_only'
+                : quote.parcelCar
+                  ? 'parcel_car_only'
+                  : quote.passengerCar
+                    ? 'passenger_car_approved'
+                    : 'motorbike_only';
+              setOosLiveBoltQuotes((prev) => ({
+                ...prev,
+                [t.key]: {
+                  loading: false,
+                  liveCustomerFee: activeTier?.customerPrice || null,
+                  liveRawAmount: activeTier?.rawAmount || null,
+                  activeTier,
+                  requestedDeliveryMode,
+                  etaMinutes: activeTier?.etaMinutes || null,
+                  quote,
+                  error: null,
+                  fetchedAt: Date.now(),
+                },
+              }));
+            } else {
+              setOosLiveBoltQuotes((prev) => ({
+                ...prev,
+                [t.key]: { loading: false, error: quote?.error || 'Live quote unavailable' },
+              }));
+            }
+          } catch (err) {
+            if (cancelled) return;
+            setOosLiveBoltQuotes((prev) => ({
+              ...prev,
+              [t.key]: { loading: false, error: err?.message || 'Live quote failed' },
+            }));
+          }
+        })
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    oosModalIsOpenForCustomer,
+    pendingOutOfStockOrder?.id,
+    pendingOutOfStockOrder?.outOfStockProposal?.id,
+    selectedAlternativeIndex,
+    boltMarkupPct,
+    oosBoltRefreshNonce,
+  ]);
+
   const handleAcceptOutOfStockRefund = (order) => {
     if (!order || !order.outOfStockProposal) return;
     const proposal = order.outOfStockProposal;
@@ -12686,11 +12894,6 @@ Support: help@getit.ng | Abuja, Nigeria`;
     const proposalId = proposal.id || ('oos_' + order.id);
     if (proposal.status !== 'pending' || resolvedProposalIdsRef.current.has(proposalId)) return;
 
-    // Immediately lock & dismiss modal so it can NEVER pop up again on customer device
-    resolvedProposalIdsRef.current.add(proposalId);
-    lastOrderMutationTimestampRef.current[order.id] = Date.now();
-    setCustomerDismissedOutOfStockId(proposalId);
-
     const targetStore = selectedAlternative.store;
     const matchedProduct = selectedAlternative.matchedProduct;
     const qty = Number(proposal.quantity || proposal.qty) || 1;
@@ -12715,14 +12918,36 @@ Support: help@getit.ng | Abuja, Nigeria`;
             ? Boolean(selectedAlternative.canMoveFullOrder ?? selectedAlternative.isFullTransfer)
             : Boolean(selectedAlternative.isFullTransfer);
 
+    const paidDeliveryBaseline = Number(order.paidDeliveryFee ?? order.deliveryFee ?? 1200);
     const appliedExtraDeliveryFee = isFullTransfer
-      ? 0
+      ? Number(selectedAlternative.fullOrderExtraDeliveryFee ?? 0)
       : Number(selectedAlternative.multiStoreExtraDeliveryFee ?? selectedAlternative.extraDeliveryFee ?? 700);
     const netDiff = isFullTransfer
       ? Number(selectedAlternative.fullOrderNetDiff ?? selectedAlternative.netDiff ?? 0)
       : Number(selectedAlternative.multiStoreNetDiff ?? selectedAlternative.netDiff ?? 0);
 
-    // 1. Handle financial balance adjustment
+    // Verify GETIT Wallet balance BEFORE locking proposal if an extra top-up is required
+    if (netDiff > 0 && customerWalletBalance < netDiff) {
+      Alert.alert(
+        'Insufficient GETIT Wallet Balance 💳',
+        `Switching requires a live top-up of ${formatNaira(netDiff)}, and your GETIT Wallet balance is ${formatNaira(customerWalletBalance)}.\n\nPlease top up your wallet, pick another nearby shop, or choose Refund to Wallet.`
+      );
+      return;
+    }
+
+    // Immediately lock & dismiss modal so it can NEVER pop up again on customer device
+    resolvedProposalIdsRef.current.add(proposalId);
+    lastOrderMutationTimestampRef.current[order.id] = Date.now();
+    setCustomerDismissedOutOfStockId(proposalId);
+
+    const resolvedVehicleMode = isFullTransfer
+      ? (selectedAlternative.fullOrderBoltVehicleMode || order.boltRequestedVehicleMode || 'motorbike_only')
+      : (selectedAlternative.multiStoreBoltVehicleMode || order.boltRequestedVehicleMode || 'motorbike_only');
+    const resolvedQuotedRaw = isFullTransfer
+      ? (selectedAlternative.fullOrderBoltTier?.rawAmount || order.boltQuotedRawAmount || null)
+      : (selectedAlternative.multiStoreBoltTier?.rawAmount || order.boltQuotedRawAmount || null);
+
+    // 1. Handle financial balance adjustment (positive = deduct from wallet, negative = instant wallet refund!)
     if (netDiff > 0) {
       setCustomerWalletBalance((prev) => Math.max(0, prev - netDiff));
     } else if (netDiff < 0) {
@@ -12804,8 +13029,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
         (sum, it) => sum + Number(it.price) * (Number(it.qty) || 1),
         0
       );
-      const deliveryFee = Number(order.deliveryFee) || 1200;
-      const newTotal = newSubtotal + deliveryFee;
+      const updatedFullDeliveryFee = Math.max(0, paidDeliveryBaseline + appliedExtraDeliveryFee);
+      const newTotal = newSubtotal + updatedFullDeliveryFee + (Number(order.conciergeFee) || 0);
       const totalItemsQty = updatedItems.reduce((sum, it) => sum + (Number(it.qty) || 1), 0);
 
       const singleStop = {
@@ -12830,6 +13055,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
         status: 'switched_full',
         switchedStoreId: targetStore.id,
         switchedStoreName: targetStore.name,
+        extendedDeliveryFee: appliedExtraDeliveryFee,
+        liveBoltRepriced: Boolean(selectedAlternative.isFullOrderLiveBolt),
         netDiff,
         resolvedAt: Date.now(),
       };
@@ -12850,6 +13077,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
         items: updatedItems,
         itemsCount: totalItemsQty,
         subtotal: newSubtotal,
+        deliveryFee: updatedFullDeliveryFee,
+        paidDeliveryFee: updatedFullDeliveryFee,
+        boltRequestedVehicleMode: resolvedVehicleMode,
+        boltQuotedRawAmount: resolvedQuotedRaw,
         total: newTotal,
         isMultiStore: false,
         stopsCount: 1,
@@ -13012,8 +13243,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
         (sum, it) => (it.refunded ? sum : sum + Number(it.price) * (Number(it.qty) || 1)),
         0
       );
-      const newDeliveryFee = (Number(order.deliveryFee) || 1200) + appliedExtraDeliveryFee;
-      const newTotal = newSubtotal + newDeliveryFee;
+      const newDeliveryFee = Math.max(0, paidDeliveryBaseline + appliedExtraDeliveryFee);
+      const newTotal = newSubtotal + newDeliveryFee + (Number(order.conciergeFee) || 0);
 
       // Internal accounting split: Bolt's base extra leg fee vs GETIT's hidden delivery margin (never shown to customer)
       const boltExtraBaseFee = Number(selectedAlternative.boltExtraBaseFee || appliedExtraDeliveryFee);
@@ -13025,6 +13256,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         switchedStoreId: targetStore.id,
         switchedStoreName: targetStore.name,
         extendedDeliveryFee: appliedExtraDeliveryFee,
+        liveBoltRepriced: Boolean(selectedAlternative.isMultiStoreLiveBolt),
         boltExtraBaseFee,
         getitExtraDeliveryMargin,
         netDiff,
@@ -13041,6 +13273,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
         itemsCount: updatedItems.reduce((sum, i) => sum + (Number(i.qty) || 1), 0),
         subtotal: newSubtotal,
         deliveryFee: newDeliveryFee,
+        paidDeliveryFee: newDeliveryFee,
+        boltRequestedVehicleMode: resolvedVehicleMode,
+        boltQuotedRawAmount: resolvedQuotedRaw,
         boltExtraBaseFee: (Number(order.boltExtraBaseFee) || 0) + boltExtraBaseFee,
         getitExtraDeliveryMargin: (Number(order.getitExtraDeliveryMargin) || 0) + getitExtraDeliveryMargin,
         total: newTotal,
@@ -13115,6 +13350,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
       items: updatedOrderObj.items,
       subtotal: updatedOrderObj.subtotal,
       deliveryFee: updatedOrderObj.deliveryFee,
+      paidDeliveryFee: updatedOrderObj.paidDeliveryFee,
+      boltRequestedVehicleMode: updatedOrderObj.boltRequestedVehicleMode,
       total: updatedOrderObj.total,
       stops: updatedOrderObj.stops,
       isMultiStore: !!updatedOrderObj.isMultiStore,
@@ -31008,8 +31245,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
             if (!pendingOutOfStockOrder || !pendingOutOfStockOrder.outOfStockProposal) return null;
             const proposal = pendingOutOfStockOrder.outOfStockProposal;
             const proposalUniqueId = proposal.id || ('oos_' + pendingOutOfStockOrder.id);
-            const alternatives = getAlternativeShopsForOutOfStock(pendingOutOfStockOrder, proposal);
+            const rawAlternatives = getAlternativeShopsForOutOfStock(pendingOutOfStockOrder, proposal);
+            const alternatives = rawAlternatives.map((a) => enrichAlternativeWithLiveBolt(pendingOutOfStockOrder, proposal, a));
             const selectedAlt = alternatives[selectedAlternativeIndex] || alternatives[0];
+            const isAnyOosBoltLoading = alternatives.some((a) => a.isMultiStoreBoltLoading || a.isFullOrderBoltLoading);
 
             return (
               <View style={{ flex: 1, backgroundColor: COLORS.beigeBg }}>
@@ -31089,11 +31328,32 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     </Text>
                   </View>
 
-                  {/* Option 1 Section Header: Nearest Open Alternative Stores */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+                  {/* Option 1 Section Header: Nearest Open Alternative Stores + Live Bolt Refresh */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
                     <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', textTransform: 'uppercase', letterSpacing: 0.5, flexShrink: 1 }}>
                       🏪 NEAREST OPEN SHOPS WITH THIS ITEM ({alternatives.length})
                     </Text>
+                    {alternatives.length > 0 && (
+                      <TouchableOpacity
+                        onPress={() => setOosBoltRefreshNonce((n) => n + 1)}
+                        style={{
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 8,
+                          backgroundColor: '#ECFDF5',
+                          borderWidth: 1,
+                          borderColor: '#6EE7B7',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        {isAnyOosBoltLoading && <ActivityIndicator size="small" color={COLORS.emeraldPrimary} />}
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#065F46' }}>
+                          {isAnyOosBoltLoading ? 'Checking Bolt...' : '🔄 Live Bolt Fare'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
 
                   {alternatives.length > 0 ? (
@@ -31193,14 +31453,35 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 </Text>
                               </View>
 
-                              {/* Extended Delivery Fee Preview (combined Bolt fee — zero markup % displayed) */}
+                              {/* Live Bolt Multi-Store Extended Delivery Fee Preview */}
                               {alt.hasOtherItems && (
                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 5, gap: 8 }}>
                                   <Text style={{ fontSize: 11, color: '#64748B', flex: 1 }}>
-                                    Multi-Store Extended Delivery:
+                                    {alt.isMultiStoreLiveBolt
+                                      ? `Live Bolt Multi-Store (${alt.multiStoreBoltTier?.vehicleOptionName || 'Motorbike'}${alt.multiStoreBoltEtaMinutes ? ` • ~${alt.multiStoreBoltEtaMinutes}m` : ''}):`
+                                      : 'Multi-Store Extended Delivery:'}
                                   </Text>
-                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309', flexShrink: 0 }}>
-                                    +{formatNaira(alt.multiStoreExtraDeliveryFee)}
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: '800',
+                                      color: alt.isMultiStoreBoltLoading
+                                        ? '#2563EB'
+                                        : alt.multiStoreExtraDeliveryFee < 0
+                                          ? '#059669'
+                                          : alt.multiStoreExtraDeliveryFee === 0
+                                            ? '#059669'
+                                            : '#B45309',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {alt.isMultiStoreBoltLoading
+                                      ? 'Checking Bolt...'
+                                      : alt.multiStoreExtraDeliveryFee > 0
+                                        ? `+${formatNaira(alt.multiStoreExtraDeliveryFee)}`
+                                        : alt.multiStoreExtraDeliveryFee < 0
+                                          ? `-${formatNaira(Math.abs(alt.multiStoreExtraDeliveryFee))} (Wallet Refund)`
+                                          : '₦0 Extra Delivery'}
                                   </Text>
                                 </View>
                               )}
@@ -31208,12 +31489,41 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               {alt.canMoveFullOrder && alt.hasOtherItems && (
                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 8 }}>
                                   <Text style={{ fontSize: 11, color: '#059669', fontWeight: '700', flex: 1 }}>
-                                    Move Entire Order Here (1 Stop):
+                                    {alt.isFullOrderLiveBolt
+                                      ? `Move Entire Order (Live Bolt ${alt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'}):`
+                                      : 'Move Entire Order Here (1 Stop):'}
                                   </Text>
-                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#059669', flexShrink: 0 }}>
-                                    ₦0 Extra Delivery
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: '800',
+                                      color: alt.isFullOrderBoltLoading
+                                        ? '#2563EB'
+                                        : alt.fullOrderExtraDeliveryFee > 0
+                                          ? '#B45309'
+                                          : '#059669',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {alt.isFullOrderBoltLoading
+                                      ? 'Checking Bolt...'
+                                      : alt.fullOrderExtraDeliveryFee > 0
+                                        ? `+${formatNaira(alt.fullOrderExtraDeliveryFee)}`
+                                        : alt.fullOrderExtraDeliveryFee < 0
+                                          ? `-${formatNaira(Math.abs(alt.fullOrderExtraDeliveryFee))} (Wallet Refund)`
+                                          : '₦0 Extra Delivery'}
                                   </Text>
                                 </View>
+                              )}
+
+                              {/* Alert if Bolt has no motorbike on this multi-store route and quoted a fallback car */}
+                              {alt.isMultiStoreLiveBolt && alt.multiStoreBoltTier && alt.multiStoreBoltTier.tier !== 'motorbike' && (
+                                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#92400E', marginTop: 5, lineHeight: 14 }}>
+                                  ⚠️ No motorbike nearby for this route — live fare reflects{' '}
+                                  {alt.multiStoreBoltTier.isPassengerCar
+                                    ? 'Bolt Car (Parcel Only — No Passenger)'
+                                    : 'Bolt Send (Parcel Car)'}.
+                                </Text>
                               )}
                             </View>
                           </TouchableOpacity>
@@ -31226,8 +31536,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
                           {/* OPTION A: Move Entire Order (shown when shop has ALL order items) */}
                           {selectedAlt.canMoveFullOrder && (
                             <TouchableOpacity
+                              disabled={selectedAlt.isFullOrderBoltLoading}
                               style={{
                                 backgroundColor: COLORS.emeraldDeep,
+                                opacity: selectedAlt.isFullOrderBoltLoading ? 0.72 : 1,
                                 borderRadius: 14,
                                 paddingVertical: 15,
                                 paddingHorizontal: 14,
@@ -31242,25 +31554,33 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               activeOpacity={0.85}
                             >
                               <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#FFFFFF', textAlign: 'center' }}>
-                                {selectedAlt.hasOtherItems
-                                  ? `🏪 Move Entire Order to ${selectedAlt.storeName}`
-                                  : `🏪 Buy From ${selectedAlt.storeName}`}
+                                {selectedAlt.isFullOrderBoltLoading
+                                  ? '🔄 Checking Live Bolt Fare...'
+                                  : selectedAlt.hasOtherItems
+                                    ? `🏪 Move Entire Order to ${selectedAlt.storeName}`
+                                    : `🏪 Buy From ${selectedAlt.storeName}`}
                               </Text>
                               <Text style={{ fontSize: 11, fontWeight: '600', color: '#D1FAE5', textAlign: 'center', marginTop: 3 }}>
-                                {selectedAlt.fullOrderNetDiff > 0
-                                  ? `Single delivery (no extra delivery fee) • Top-Up +${formatNaira(selectedAlt.fullOrderNetDiff)}`
-                                  : selectedAlt.fullOrderNetDiff < 0
-                                    ? `Single delivery • Save & Refund ${formatNaira(Math.abs(selectedAlt.fullOrderNetDiff))} to Wallet`
-                                    : 'Single delivery • Get everything from this shop at no extra cost'}
+                                {selectedAlt.isFullOrderBoltLoading
+                                  ? 'Getting real-time Bolt price for the new route...'
+                                  : `${selectedAlt.isFullOrderLiveBolt ? `Live Bolt ${selectedAlt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'}` : 'Single delivery'}${selectedAlt.fullOrderExtraDeliveryFee > 0 ? ` (+${formatNaira(selectedAlt.fullOrderExtraDeliveryFee)} delivery)` : selectedAlt.fullOrderExtraDeliveryFee < 0 ? ` (-${formatNaira(Math.abs(selectedAlt.fullOrderExtraDeliveryFee))} delivery savings)` : ''} • ${
+                                      selectedAlt.fullOrderNetDiff > 0
+                                        ? `Total Top-Up +${formatNaira(selectedAlt.fullOrderNetDiff)}`
+                                        : selectedAlt.fullOrderNetDiff < 0
+                                          ? `Refund ${formatNaira(Math.abs(selectedAlt.fullOrderNetDiff))} to Wallet`
+                                          : 'No Extra Charge'
+                                    }`}
                               </Text>
                             </TouchableOpacity>
                           )}
 
-                          {/* OPTION B: Buy ONLY This Product (Multi-Store Delivery with Bolt Extended Fee) */}
+                          {/* OPTION B: Buy ONLY This Product (Multi-Store Delivery with LIVE Bolt Multi-Stop Check) */}
                           {selectedAlt.hasOtherItems && (
                             <TouchableOpacity
+                              disabled={selectedAlt.isMultiStoreBoltLoading}
                               style={{
                                 backgroundColor: selectedAlt.canMoveFullOrder ? '#EFF6FF' : COLORS.emeraldDeep,
+                                opacity: selectedAlt.isMultiStoreBoltLoading ? 0.72 : 1,
                                 borderWidth: selectedAlt.canMoveFullOrder ? 1.5 : 0,
                                 borderColor: '#2563EB',
                                 borderRadius: 14,
@@ -31279,7 +31599,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                   textAlign: 'center',
                                 }}
                               >
-                                {`🛵 Buy Only "${proposal.originalItemName}" Here (Multi-Store)`}
+                                {selectedAlt.isMultiStoreBoltLoading
+                                  ? '🔄 Checking Live Bolt Multi-Store Fare...'
+                                  : `🛵 Buy Only "${proposal.originalItemName}" Here (Multi-Store)`}
                               </Text>
                               <Text
                                 style={{
@@ -31290,11 +31612,23 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                   marginTop: 3,
                                 }}
                               >
-                                {selectedAlt.multiStoreNetDiff > 0
-                                  ? `Extended Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)} • Total Top-Up +${formatNaira(selectedAlt.multiStoreNetDiff)}`
-                                  : selectedAlt.multiStoreNetDiff < 0
-                                    ? `Extended Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)} • Refund ${formatNaira(Math.abs(selectedAlt.multiStoreNetDiff))}`
-                                    : `Extended Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)} • No Extra Charge`}
+                                {selectedAlt.isMultiStoreBoltLoading
+                                  ? 'Calculating exact live Bolt 2-stop fare before you confirm...'
+                                  : (() => {
+                                      const delivText =
+                                        selectedAlt.multiStoreExtraDeliveryFee > 0
+                                          ? `${selectedAlt.isMultiStoreLiveBolt ? 'Live Bolt' : 'Extended'} Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)}`
+                                          : selectedAlt.multiStoreExtraDeliveryFee < 0
+                                            ? `Live Bolt Delivery -${formatNaira(Math.abs(selectedAlt.multiStoreExtraDeliveryFee))}`
+                                            : 'Live Bolt Delivery ₦0 extra';
+                                      const netText =
+                                        selectedAlt.multiStoreNetDiff > 0
+                                          ? `Total Top-Up +${formatNaira(selectedAlt.multiStoreNetDiff)}`
+                                          : selectedAlt.multiStoreNetDiff < 0
+                                            ? `Refund ${formatNaira(Math.abs(selectedAlt.multiStoreNetDiff))} to Wallet`
+                                            : 'No Extra Charge';
+                                      return `${delivText} • ${netText}`;
+                                    })()}
                               </Text>
                             </TouchableOpacity>
                           )}
