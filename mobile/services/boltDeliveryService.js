@@ -834,9 +834,9 @@ export async function getBoltCancellationFee(rideId, opts = {}) {
   }
 }
 
-export async function cancelBoltRide(rideId, reason = 'cancelled_by_reseller', opts = {}) {
+export async function cancelBoltRide(rideId, _reason = null, opts = {}) {
   try {
-    return await callBoltProxy('cancel', { rideId, reason }, opts);
+    return await callBoltProxy('cancel', { rideId }, opts);
   } catch (proxyErr) {
     const config = await getBoltConfig();
     if (!config.clientId || !config.clientSecret) throw proxyErr;
@@ -850,9 +850,15 @@ export async function cancelBoltRide(rideId, reason = 'cancelled_by_reseller', o
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ ride_id: Number(rideId), reason }),
+      body: JSON.stringify({ ride_id: Number(rideId) }),
     });
-    const data = await res.json().catch(() => ({}));
+    const rawText = await res.text().catch(() => '');
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { rawText };
+    }
     return { success: res.ok, status: res.status, boltErrorCode: data.message || null, data };
   }
 }

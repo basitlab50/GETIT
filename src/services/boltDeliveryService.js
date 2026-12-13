@@ -236,8 +236,8 @@ export async function advanceBoltSandboxState(rideId, nextState = 'ARRIVED_AT_CL
   return callBoltProxy('advance_state', { rideId, nextState, environment: 'sandbox' });
 }
 
-export async function cancelBoltRide(rideId, reason = 'cancelled_by_reseller') {
-  return callBoltProxy('cancel', { rideId, reason });
+export async function cancelBoltRide(rideId) {
+  return callBoltProxy('cancel', { rideId });
 }
 
 export const SAMPLE_BOLT_RIDERS = [

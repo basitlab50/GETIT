@@ -3986,7 +3986,7 @@ export default function App() {
           style: 'destructive',
           onPress: async () => {
             try {
-              const res = await cancelBoltRide(rideId, 'cancelled_by_reseller', { environment: env, sandboxUuid: sbUuid });
+              const res = await cancelBoltRide(rideId, null, { environment: env, sandboxUuid: sbUuid });
               if (!res?.success) {
                 Alert.alert('Could Not Cancel', res?.boltErrorCode || res?.data?.message || 'Ride may already be picked up or completed.');
                 return;
@@ -7217,39 +7217,90 @@ export default function App() {
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder) return;
 
-    if (targetOrder.status !== 'New Order' && targetOrder.status !== 'Preparing') {
+    const activeBoltRideId = targetOrder.boltRideId || targetOrder.boltRider?.rideId || null;
+    const activeBoltState = String(targetOrder.boltRider?.boltState || targetOrder.boltStatus || '').toUpperCase();
+    const hasCancellableBoltRide = Boolean(activeBoltRideId) && BOLT_CANCELLABLE_STATES.has(activeBoltState);
+    const canCancelOrderNow =
+      targetOrder.status === 'New Order' ||
+      targetOrder.status === 'Preparing' ||
+      targetOrder.status === 'Looking for Courier' ||
+      hasCancellableBoltRide;
+
+    if (!canCancelOrderNow) {
       Alert.alert(
         'Cannot Cancel',
-        `This order is already "${targetOrder.status}". Once a courier is in transit or delivery is complete, cancellation cannot be processed directly in the app. Please contact VIP Concierge support.`
+        `This order is already "${targetOrder.status}". Once a courier has picked up the parcel or delivery is complete, cancellation cannot be processed directly in the app. Please contact VIP Concierge support.`
       );
       return;
     }
 
     Alert.alert(
       'Cancel Order',
-      `Are you sure you want to cancel order ${targetOrder.id} from "${targetOrder.storeName}"?\n\nA full refund of ${formatNaira(targetOrder.total)} will be credited back to your account immediately.`,
+      `Are you sure you want to cancel order ${targetOrder.id} from "${targetOrder.storeName}"?${hasCancellableBoltRide ? `\n\nThis will also cancel the assigned Bolt rider (BOLT-${activeBoltRideId}).` : ''}\n\nA full refund of ${formatNaira(targetOrder.total)} will be credited back to your account immediately.`,
       [
         { text: 'Keep Order', style: 'cancel' },
         {
           text: 'Yes, Cancel & Refund',
           style: 'destructive',
-          onPress: () => {
+          onPress: async () => {
+            if (hasCancellableBoltRide) {
+              try {
+                const isSb = Boolean(targetOrder.boltIsSandbox || targetOrder.boltRider?.isSandbox);
+                const cRes = await cancelBoltRide(activeBoltRideId, null, {
+                  environment: isSb ? 'sandbox' : 'production',
+                  sandboxUuid: targetOrder.boltRider?.sandboxUuid || undefined,
+                });
+                if (!cRes?.success) {
+                  Alert.alert(
+                    'Bolt Ride Could Not Be Cancelled',
+                    cRes?.boltErrorCode || cRes?.data?.message || 'The rider may have already picked up your order.'
+                  );
+                  return;
+                }
+              } catch (boltCancelErr) {
+                Alert.alert('Cancellation Error', boltCancelErr?.message || 'Could not cancel the live Bolt rider right now.');
+                return;
+              }
+            }
+            const cancelledRider = targetOrder.boltRider
+              ? {
+                  ...targetOrder.boltRider,
+                  boltState: 'CLIENT_CANCELLED',
+                  isCancellable: false,
+                  isTerminal: true,
+                  isSearchingDriver: false,
+                }
+              : null;
             updateAndPersistOrders((prev) =>
               prev.map((o) =>
                 o.id === orderId
                   ? {
                     ...o,
                     status: 'Cancelled',
+                    boltStatus: hasCancellableBoltRide ? 'CLIENT_CANCELLED' : o.boltStatus,
+                    boltRider: cancelledRider || o.boltRider,
+                    courierSearching: false,
                     cancellationReason: 'Cancelled by customer',
                     cancelledAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                   }
                   : o
               )
             );
-            updateDatabaseOrderStatus(orderId, { status: 'Cancelled' }).catch(() => { });
+            broadcastLiveEvent('ORDER_UPDATE', {
+              orderId,
+              status: 'Cancelled',
+              boltStatus: hasCancellableBoltRide ? 'CLIENT_CANCELLED' : targetOrder.boltStatus,
+              boltRider: cancelledRider || targetOrder.boltRider,
+              courierSearching: false,
+            });
+            updateDatabaseOrderStatus(orderId, {
+              status: 'Cancelled',
+              boltStatus: hasCancellableBoltRide ? 'CLIENT_CANCELLED' : undefined,
+              boltRider: cancelledRider || undefined,
+            }).catch(() => { });
             Alert.alert(
               '✅ Order Cancelled',
-              `Order ${targetOrder.id} has been cancelled successfully. Your refund of ${formatNaira(targetOrder.total)} has been processed.`
+              `Order ${targetOrder.id} has been cancelled successfully${hasCancellableBoltRide ? ` along with Bolt ride BOLT-${activeBoltRideId}` : ''}. Your refund of ${formatNaira(targetOrder.total)} has been processed.`
             );
           },
         },

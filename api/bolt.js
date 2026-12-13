@@ -699,18 +699,23 @@ export default async function handler(req, res) {
       if (!payload.rideId) {
         return res.status(400).json({ error: 'rideId is required' });
       }
+      // Bolt Ride Booker /rides/cancel accepts { ride_id } — sending non-enum `reason` strings causes HTTP 400 INVALID_REQUEST!
+      const cancelBody = { ride_id: Number(payload.rideId) };
       const boltRes = await fetch(endpoints.cancelUrl, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          ride_id: Number(payload.rideId),
-          reason: payload.reason || 'cancelled_by_reseller',
-        }),
+        body: JSON.stringify(cancelBody),
       });
-      const data = await boltRes.json().catch(() => ({}));
+      const rawText = await boltRes.text().catch(() => '');
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { rawText };
+      }
       return res.status(boltRes.status).json({
         success: boltRes.ok,
         status: boltRes.status,
