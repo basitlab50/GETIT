@@ -99,6 +99,7 @@ const RECIPIENT_GROUPS = [
   { id: 'STANDBY', label: '⏳ Standby' },
   { id: 'SECOND_STANDBY', label: '⏳ Second Standby' },
   { id: 'SHORTLISTED', label: '⭐ Shortlisted for 1-on-1 Interview' },
+  { id: 'SELECTED', label: '✅ Selected' },
   { id: 'APPROVED_ONBOARDED', label: '✓ Approved & Onboarded' },
   { id: 'REJECTED', label: '✕ Rejected' },
   { id: 'PENDING_REVIEW', label: '● Pending Review' },

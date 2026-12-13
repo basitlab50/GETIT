@@ -2802,7 +2802,7 @@ export default function AdminDashboard() {
     loadLocalJson('getit_management_applications_v1', [])
   );
   const [selectedMgmtAppDossier, setSelectedMgmtAppDossier] = useState(null);
-  const [mgmtAppsFilter, setMgmtAppsFilter] = useState('ALL'); // 'ALL' | 'PENDING_REVIEW' | 'STANDBY' | 'SHORTLISTED' | 'APPROVED_ONBOARDED' | 'REJECTED'
+  const [mgmtAppsFilter, setMgmtAppsFilter] = useState('ALL'); // 'ALL' | 'PENDING_REVIEW' | 'STANDBY' | 'SECOND_STANDBY' | 'SHORTLISTED' | 'SELECTED' | 'APPROVED_ONBOARDED' | 'REJECTED'
   const [mgmtSearchQuery, setMgmtSearchQuery] = useState('');
   const [mgmtLocationFilter, setMgmtLocationFilter] = useState('ALL');
   const [mgmtEducationFilter, setMgmtEducationFilter] = useState('ALL');
@@ -6760,6 +6760,8 @@ export default function AdminDashboard() {
             ? 'Placed on Standby'
             : nextStatus === 'SECOND_STANDBY'
             ? 'Placed on Second Standby'
+            : nextStatus === 'SELECTED'
+            ? 'Candidate Selected'
             : nextStatus === 'REJECTED'
             ? 'Application Rejected'
             : 'Application Status Updated',
@@ -6769,8 +6771,10 @@ export default function AdminDashboard() {
             ? `${app.fullName} has been moved to Standby (neither approved nor rejected).`
             : nextStatus === 'SECOND_STANDBY'
             ? `${app.fullName} has been moved to Second Standby.`
+            : nextStatus === 'SELECTED'
+            ? `${app.fullName} has been marked as Selected.`
             : `${app.fullName} marked as ${nextStatus.replace(/_/g, ' ')}.`,
-          nextStatus === 'SHORTLISTED' ? 'success' : 'info'
+          nextStatus === 'SHORTLISTED' || nextStatus === 'SELECTED' ? 'success' : 'info'
         );
       }
     }
@@ -6827,6 +6831,7 @@ export default function AdminDashboard() {
 
     const getDecisionLabel = (status) => {
       if (status === 'APPROVED_ONBOARDED') return '✓ Approved';
+      if (status === 'SELECTED') return '✅ Selected';
       if (status === 'SHORTLISTED') return '⭐ Shortlisted';
       if (status === 'STANDBY') return '⏳ Put on Standby';
       if (status === 'SECOND_STANDBY') return '⏳ Second Standby';
@@ -6921,6 +6926,7 @@ export default function AdminDashboard() {
     const standbyCount = managementApplications.filter((a) => a.status === 'STANDBY').length;
     const secondStandbyCount = managementApplications.filter((a) => a.status === 'SECOND_STANDBY').length;
     const shortlistedCount = managementApplications.filter((a) => a.status === 'SHORTLISTED').length;
+    const selectedCount = managementApplications.filter((a) => a.status === 'SELECTED').length;
     const approvedCount = managementApplications.filter((a) => a.status === 'APPROVED_ONBOARDED').length;
     const rejectedCount = managementApplications.filter((a) => a.status === 'REJECTED').length;
 
@@ -7011,7 +7017,7 @@ export default function AdminDashboard() {
                 gap: '6px',
                 boxShadow: '0 2px 8px rgba(109, 40, 217, 0.25)',
               }}
-              title="Send a personalized booking or status email to Standby, Second Standby, Shortlisted, Approved, or Rejected candidates"
+              title="Send a personalized booking or status email to Standby, Second Standby, Shortlisted, Selected, Approved, or Rejected candidates"
             >
               <Mail size={14} />
               <span>Email Candidates</span>
@@ -7422,6 +7428,7 @@ export default function AdminDashboard() {
             { id: 'STANDBY', label: `⏳ Standby (${standbyCount})` },
             { id: 'SECOND_STANDBY', label: `⏳ Second Standby (${secondStandbyCount})` },
             { id: 'SHORTLISTED', label: `Shortlisted for 1-on-1 Interview (${shortlistedCount})` },
+            { id: 'SELECTED', label: `✅ Selected (${selectedCount})` },
             { id: 'APPROVED_ONBOARDED', label: `Approved & Onboarded (${approvedCount})` },
             { id: 'REJECTED', label: `Rejected (${rejectedCount})` },
           ].map((tab) => {
@@ -7675,6 +7682,8 @@ export default function AdminDashboard() {
               const badgeColors =
                 st === 'APPROVED_ONBOARDED'
                   ? { bg: '#DCFCE7', text: '#166534', border: '#86EFAC', label: '✓ APPROVED & ONBOARDED' }
+                  : st === 'SELECTED'
+                  ? { bg: '#CCFBF1', text: '#0F766E', border: '#5EEAD4', label: '✅ SELECTED' }
                   : st === 'SHORTLISTED'
                   ? { bg: '#FEF3C7', text: '#92400E', border: '#FCD34D', label: '⭐ SHORTLISTED (INTERVIEW)' }
                   : st === 'STANDBY'
@@ -8096,6 +8105,24 @@ export default function AdminDashboard() {
                           }}
                         >
                           ⏳ Second Standby
+                        </button>
+                      )}
+                      {st !== 'SELECTED' && st !== 'APPROVED_ONBOARDED' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateMgmtApplicationStatus(app, 'SELECTED')}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: '8px',
+                            background: '#CCFBF1',
+                            color: '#0F766E',
+                            border: '1px solid #5EEAD4',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          ✅ Selected
                         </button>
                       )}
                       {st !== 'APPROVED_ONBOARDED' && (
@@ -8789,6 +8816,22 @@ export default function AdminDashboard() {
                     }}
                   >
                     {selectedMgmtAppDossier.status === 'SECOND_STANDBY' ? '⏳ On Second Standby ✓' : '⏳ Second Standby'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateMgmtApplicationStatus(selectedMgmtAppDossier, 'SELECTED')}
+                    style={{
+                      padding: '10px 16px',
+                      borderRadius: '10px',
+                      background: selectedMgmtAppDossier.status === 'SELECTED' ? '#0F766E' : '#CCFBF1',
+                      color: selectedMgmtAppDossier.status === 'SELECTED' ? '#FFFFFF' : '#0F766E',
+                      border: '1px solid #5EEAD4',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {selectedMgmtAppDossier.status === 'SELECTED' ? '✅ Selected ✓' : '✅ Selected'}
                   </button>
                   <button
                     type="button"
