@@ -1297,6 +1297,15 @@ function MerchantStraightLineTracker({ order, currentStore }) {
   const currentRiderStop = Math.min(Math.max(0, order.currentStopIndex || 0), maxAllowedStopIdx);
   const isMyStopCompleted = myStop?.pickupStatus === 'picked_up' || myStop?.status === 'Completed' || currentRiderStop > myStopIndex;
   const isCourierDispatched = order.status === 'On the Way' && Boolean(order.boltRider?.name);
+  const isRealLiveBolt =
+    (order.boltProvider === 'bolt-api' || order.boltRider?.provider === 'bolt-api') &&
+    !order.boltIsSandbox &&
+    !order.boltRider?.isSandbox;
+  const boltStateUpper = String(order.boltRider?.boltState || order.boltStatus || '').toUpperCase();
+  const riderFirstName =
+    (order.boltRider?.name && !String(order.boltRider.name).toLowerCase().includes('searching') && !String(order.boltRider.name).toLowerCase().includes('requesting')
+      ? String(order.boltRider.name).split(' ')[0]
+      : null) || (isRealLiveBolt ? 'Bolt Rider' : 'Musa');
 
   let accurateRemainingKm = 0;
   let activeRoadProgress = 0;
@@ -1317,6 +1326,44 @@ function MerchantStraightLineTracker({ order, currentStore }) {
   } else if (isMyStopCompleted) {
     accurateRemainingKm = 0;
     activeRoadProgress = 1.0;
+  } else if (isRealLiveBolt) {
+    // REAL LIVE BOLT PRODUCTION TELEMETRY: drive distance, ETA, and bike position directly from Bolt's live GPS & ETA!
+    const hasLiveGps =
+      Number.isFinite(Number(order.boltCoords?.latitude)) &&
+      Number.isFinite(Number(order.boltCoords?.longitude)) &&
+      Math.abs(Number(order.boltCoords?.latitude)) > 0.001;
+    const directKm = hasLiveGps
+      ? calcDist(Number(order.boltCoords.latitude), Number(order.boltCoords.longitude), storeLat, storeLng)
+      : 1.5;
+    // Road distance in Abuja is ~1.25x straight-line distance
+    accurateRemainingKm = Number.isFinite(directKm) ? directKm * 1.25 : 1.5;
+
+    if (
+      boltStateUpper === 'ARRIVED_AT_CLIENT' ||
+      boltStateUpper === 'AT_STORE' ||
+      boltStateUpper === 'DRIVING_WITH_CLIENT' ||
+      boltStateUpper === 'COMPLETED' ||
+      boltStateUpper === 'FINISHED' ||
+      accurateRemainingKm < 0.08
+    ) {
+      accurateRemainingKm = 0;
+      activeRoadProgress = 1.0;
+    } else {
+      const initDist = Math.max(
+        Number(order.boltRider?.initialPickupDistKm) || 0,
+        accurateRemainingKm,
+        1.0
+      );
+      const distProgress = initDist > 0.1 ? Math.max(0, 1 - accurateRemainingKm / initDist) : 0;
+      const initEta = Number(order.boltRider?.initialEtaSeconds) || 0;
+      const curEta = Number(order.boltRider?.etaSeconds);
+      const etaProgress =
+        initEta > 30 && Number.isFinite(curEta) && curEta >= 0
+          ? Math.max(0, 1 - curEta / initEta)
+          : 0;
+      // Show bike actively moving on the track (start at 8% once assigned, smoothly climb to 95% as rider closes in)
+      activeRoadProgress = Math.min(0.95, Math.max(0.08, Math.max(distProgress, etaProgress)));
+    }
   } else if (roadLegs) {
     // Full multi-stop route legs:
     // Leg 0: Rider Origin -> Stop 0 (1st Store)
@@ -1385,7 +1432,12 @@ function MerchantStraightLineTracker({ order, currentStore }) {
   // Threshold: arrived only when rider is on this shop's leg and has reached the shop (or completed)
   const isAtShop =
     isMyStopCompleted ||
-    (isCourierDispatched && currentRiderStop === myStopIndex && (accurateRemainingKm < 0.05 || activeRoadProgress >= 0.98 || order.boltStatus === 'AT_STORE'));
+    (isCourierDispatched &&
+      currentRiderStop === myStopIndex &&
+      (accurateRemainingKm < 0.08 ||
+        activeRoadProgress >= 0.98 ||
+        order.boltStatus === 'AT_STORE' ||
+        boltStateUpper === 'ARRIVED_AT_CLIENT'));
   const distText = !isCourierDispatched && !isMyStopCompleted
     ? 'Scanning fleet...'
     : isAtShop
@@ -1394,8 +1446,12 @@ function MerchantStraightLineTracker({ order, currentStore }) {
         ? Math.round(accurateRemainingKm * 1000) + 'm away'
         : accurateRemainingKm.toFixed(1) + ' km away';
 
-  // Realistic city transit speed (22 km/h) accounts for turns, traffic, and intersections
-  const allocatedMins = Math.max(1, Math.round((accurateRemainingKm / 22) * 60));
+  // Prefer real live Bolt ETA (eta_to_client) when available; otherwise estimate from remaining distance
+  const liveBoltEtaMins =
+    isRealLiveBolt && Number.isFinite(Number(order.boltRider?.etaSeconds)) && Number(order.boltRider?.etaSeconds) > 0
+      ? Math.max(1, Math.round(Number(order.boltRider.etaSeconds) / 60))
+      : null;
+  const allocatedMins = liveBoltEtaMins || Math.max(1, Math.round((accurateRemainingKm / 22) * 60));
   const etaText = !isCourierDispatched && !isMyStopCompleted
     ? 'Matching rider'
     : isAtShop
@@ -1412,10 +1468,10 @@ function MerchantStraightLineTracker({ order, currentStore }) {
     // Single Direct Leg: First shop sees a direct straight line from Rider to Shop
     if (isAtShop) {
       bikePercent = 100; // Lands EXACTLY at the shop node!
-      statusMessage = '🛵 Courier Musa has arrived outside! Handover PIN: ' + (myStop?.pickupPin || order.pickupPin || '5821');
+      statusMessage = `🛵 Rider ${riderFirstName} has arrived outside! Handover PIN: ` + (myStop?.pickupPin || order.pickupPin || '5821');
     } else {
       bikePercent = Math.min(100, Math.max(0, Math.round(activeRoadProgress * 100)));
-      statusMessage = '🚴 Courier Musa is en route directly to your shop (' + distText + ')';
+      statusMessage = `🏍️ ${riderFirstName} is en route directly to your shop (${distText})`;
     }
   } else {
     // Multi-Stop Leg: Second shop sees the intermediate stop before their store
@@ -1430,10 +1486,10 @@ function MerchantStraightLineTracker({ order, currentStore }) {
       // 1st stop is done! Rider is on the leg to this shop (50% to 100%)
       if (isAtShop) {
         bikePercent = 100; // Lands EXACTLY at the shop node!
-        statusMessage = '🛵 Courier Musa has arrived outside! Handover PIN: ' + (myStop?.pickupPin || order.pickupPin || '5821');
+        statusMessage = `🛵 Rider ${riderFirstName} has arrived outside! Handover PIN: ` + (myStop?.pickupPin || order.pickupPin || '5821');
       } else {
         bikePercent = Math.min(100, Math.max(50, 50 + Math.round(activeRoadProgress * 50)));
-        statusMessage = '🚀 1st stop completed! Musa is riding directly to your shop (' + distText + ')';
+        statusMessage = `🚀 1st stop completed! ${riderFirstName} is riding directly to your shop (${distText})`;
       }
     }
   }
@@ -3918,6 +3974,10 @@ export default function App() {
   const boltPollOrdersRef = useRef([]);
   const lastBoltDetailsPollRef = useRef({});
   const boltPollBusyRef = useRef(false);
+  const notifiedBoltAssignedRef = useRef(new Set()); // Deduplicate "Courier Assigned" notifications strictly once per ride!
+  const orderTrackingMapRefs = useRef({});
+  const fittedBoltMapCoordsRef = useRef({});
+  const fetchedLiveBoltRouteRef = useRef(new Set());
   useEffect(() => {
     boltPollOrdersRef.current = orders;
   }, [orders]);
@@ -4167,6 +4227,12 @@ export default function App() {
               const prevState = String(updatedRider.boltState || '').toUpperCase();
               const prevPhone = updatedRider.phone || null;
               const prevName = updatedRider.name || null;
+              const prevEtaSec = updatedRider.etaSeconds ?? null;
+              const nextEtaSec = Number.isFinite(Number(info.etaSeconds)) ? Number(info.etaSeconds) : prevEtaSec;
+              const nextInitEtaSec =
+                Number(updatedRider.initialEtaSeconds) > 0
+                  ? Number(updatedRider.initialEtaSeconds)
+                  : (Number(nextEtaSec) > 0 ? Number(nextEtaSec) : null);
 
               updatedRider = {
                 ...updatedRider,
@@ -4182,6 +4248,8 @@ export default function App() {
                 isSearchingDriver: info.isSearchingDriver,
                 isCancellable: info.isCancellable,
                 isTerminal: info.isTerminal,
+                etaSeconds: nextEtaSec,
+                initialEtaSeconds: nextInitEtaSec,
               };
 
               let nextStatus = ord.status;
@@ -4202,7 +4270,13 @@ export default function App() {
                 nextBoltStatus = 'HEADING_TO_STORE';
                 nextSearching = false;
                 nextAlert = `🏍️ Bolt Motorbike Rider ${updatedRider.name}${updatedRider.plate ? ` (${updatedRider.plate})` : ''} accepted & is heading to ${shopName}!`;
-                if (prevState !== 'DRIVER_ON_ROUTE_TO_CLIENT' && info.hasRealDriver) {
+                const assignNotifKey = `${ord.id}::${rideId}::${updatedRider.name || 'rider'}`;
+                if (
+                  prevState !== 'DRIVER_ON_ROUTE_TO_CLIENT' &&
+                  info.hasRealDriver &&
+                  !notifiedBoltAssignedRef.current.has(assignNotifKey)
+                ) {
+                  notifiedBoltAssignedRef.current.add(assignNotifKey);
                   notifyCourierDispatched({ id: ord.id, storeName: shopName }, updatedRider.name);
                 }
               } else if (bState === 'ARRIVED_AT_CLIENT') {
@@ -4285,16 +4359,83 @@ export default function App() {
             try {
               const loc = await getBoltRideLocation(rideId, { environment: env, sandboxUuid: sbUuid });
               if (loc?.success && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)) {
+                const liveCoord = { latitude: loc.latitude, longitude: loc.longitude };
                 const prevLat = Number(ord.boltCoords?.latitude || 0);
                 const prevLng = Number(ord.boltCoords?.longitude || 0);
                 const moved =
-                  Math.abs(loc.latitude - prevLat) > 0.00003 ||
-                  Math.abs(loc.longitude - prevLng) > 0.00003;
-                if (moved || !ord.boltCoords) {
+                  Math.abs(loc.latitude - prevLat) > 0.00002 ||
+                  Math.abs(loc.longitude - prevLng) > 0.00002;
+
+                // Record baseline pickup distance once so Merchant Straight-Line Tracker moves accurately as rider approaches!
+                const firstStopLat = Number(ord.stops?.[0]?.latitude || ord.storeLocation?.latitude || 9.0765);
+                const firstStopLng = Number(ord.stops?.[0]?.longitude || ord.storeLocation?.longitude || 7.4820);
+                const currentDistKm = calculateDistanceKm(loc.latitude, loc.longitude, firstStopLat, firstStopLng) * 1.25;
+                const existingInitDist = Number(updatedRider.initialPickupDistKm) || 0;
+                const nextInitDist = existingInitDist > 0 ? Math.max(existingInitDist, currentDistKm) : Math.max(currentDistKm, 0.5);
+                const needsInitMeta = !existingInitDist || (loc.bearing !== null && loc.bearing !== updatedRider.bearing);
+
+                if (moved || !ord.boltCoords || needsInitMeta) {
+                  const riderWithGpsMeta = {
+                    ...(patch?.boltRider || updatedRider),
+                    initialPickupDistKm: Number(nextInitDist.toFixed(2)),
+                    bearing: loc.bearing ?? updatedRider.bearing ?? null,
+                  };
                   patch = {
                     ...(patch || {}),
-                    boltCoords: { latitude: loc.latitude, longitude: loc.longitude },
+                    boltCoords: liveCoord,
+                    boltRider: riderWithGpsMeta,
+                    ...(!ord.riderOrigin || !fetchedLiveBoltRouteRef.current.has(`${ord.id}::${rideId}`)
+                      ? { riderOrigin: liveCoord }
+                      : {}),
                   };
+                }
+
+                // Fetch real street route starting from the Bolt rider's ACTUAL live GPS once per ride
+                const routeKey = `${ord.id}::${rideId}`;
+                if (!fetchedLiveBoltRouteRef.current.has(routeKey)) {
+                  fetchedLiveBoltRouteRef.current.add(routeKey);
+                  const stopPts = (Array.isArray(ord.stops) && ord.stops.length > 0
+                    ? ord.stops
+                    : [{ latitude: firstStopLat, longitude: firstStopLng }]
+                  ).map((s) => ({
+                    latitude: Number(s.latitude) || firstStopLat,
+                    longitude: Number(s.longitude) || firstStopLng,
+                  }));
+                  const destPt = {
+                    latitude: Number(ord.deliveryLocation?.latitude || pinnedLocation?.latitude || 9.0882),
+                    longitude: Number(ord.deliveryLocation?.longitude || pinnedLocation?.longitude || 7.4933),
+                  };
+                  fetchRealRoadDirections([liveCoord, ...stopPts, destPt])
+                    .then((rRes) => {
+                      if (rRes?.roadPoints?.length > 1) {
+                        updateAndPersistOrders((prevList) =>
+                          prevList.map((o) =>
+                            o.id === ord.id
+                              ? {
+                                  ...o,
+                                  riderOrigin: liveCoord,
+                                  roadRouteCoordinates: rRes.roadPoints,
+                                  roadLegs: rRes.legs,
+                                  snappedWaypoints: rRes.snappedWaypoints,
+                                }
+                              : o
+                          )
+                        );
+                      }
+                    })
+                    .catch(() => {});
+
+                  // Auto-fit Customer Map camera so the live Bolt rider is immediately visible on screen!
+                  const mapRefObj = orderTrackingMapRefs.current?.[ord.id];
+                  if (mapRefObj && typeof mapRefObj.fitToCoordinates === 'function') {
+                    try {
+                      mapRefObj.fitToCoordinates([liveCoord, ...stopPts, destPt], {
+                        edgePadding: { top: 52, right: 44, bottom: 52, left: 44 },
+                        animated: true,
+                      });
+                      fittedBoltMapCoordsRef.current[ord.id] = true;
+                    } catch {}
+                  }
                 }
               }
             } catch {}
@@ -4389,26 +4530,64 @@ export default function App() {
             ? riderPayload.stops
             : (Array.isArray(updated.stops) ? updated.stops : []);
           const isOrderOnTheWay = updated.status === 'On the Way';
-          const hasRider = Boolean(riderPayload.name && riderPayload.phone);
-          const riderObj = hasRider ? {
-            id: riderPayload.id || 'bolt-rider-01',
-            name: riderPayload.name,
-            phone: riderPayload.phone,
-            rating: riderPayload.rating || '4.95',
-            trips: riderPayload.trips || 1420,
-            vehicle: riderPayload.vehicle || 'Bajaj Boxer 150 (Red)',
-            plate: riderPayload.plate || 'ABJ-492-KW',
-            avatar: riderPayload.avatar || '🛵',
-          } : (isOrderOnTheWay ? {
-            id: 'bolt-rider-01',
-            name: 'Musa Ibrahim',
-            phone: '+234 803 294 1194',
-            rating: '4.95',
-            trips: 1420,
-            vehicle: 'Bajaj Boxer 150 (Red)',
-            plate: 'ABJ-492-KW',
-            avatar: '🛵',
-          } : null);
+          const isLiveBoltMeta =
+            riderPayload.provider === 'bolt-api' ||
+            riderPayload.provider === 'bolt-api-error' ||
+            riderPayload.provider === 'bolt-fallback-needed';
+          const hasRider = Boolean(riderPayload.name && (riderPayload.phone || isLiveBoltMeta));
+          const riderObj = isLiveBoltMeta
+            ? {
+                id: riderPayload.id || `bolt-${riderPayload.rideId || updated.id}`,
+                name: riderPayload.name || 'Searching for Bolt Motorbike...',
+                phone: riderPayload.phone || null,
+                rating: riderPayload.rating || null,
+                vehicle: riderPayload.vehicle || riderPayload.vehicleOptionName || 'Send Motorbike',
+                plate: riderPayload.plate || null,
+                avatar: riderPayload.avatar || '🏍️',
+                driverPicture: riderPayload.driverPicture || null,
+                provider: riderPayload.provider,
+                isSandbox: Boolean(riderPayload.isSandbox),
+                sandboxUuid: riderPayload.sandboxUuid || null,
+                rideId: riderPayload.rideId || null,
+                trackingCode: riderPayload.trackingCode || updated.bolt_tracking_code || null,
+                trackingUrl: riderPayload.trackingUrl || null,
+                boltState: riderPayload.boltState || updated.bolt_status || 'SEARCHING',
+                hasRealDriver: Boolean(riderPayload.hasRealDriver),
+                isSearchingDriver: Boolean(riderPayload.isSearchingDriver),
+                isCancellable: riderPayload.isCancellable !== undefined ? Boolean(riderPayload.isCancellable) : true,
+                isTerminal: Boolean(riderPayload.isTerminal),
+                vehicleOptionName: riderPayload.vehicleOptionName || 'Send Motorbike',
+                estimatedPrice: riderPayload.estimatedPrice || null,
+                etaSeconds: riderPayload.etaSeconds ?? null,
+                initialEtaSeconds: riderPayload.initialEtaSeconds ?? null,
+                initialPickupDistKm: riderPayload.initialPickupDistKm ?? null,
+                bearing: riderPayload.bearing ?? null,
+                error: riderPayload.error || riderPayload.boltError || null,
+                boltFallbackProposal: riderPayload.boltFallbackProposal || null,
+              }
+            : hasRider
+              ? {
+                  id: riderPayload.id || 'bolt-rider-01',
+                  name: riderPayload.name,
+                  phone: riderPayload.phone,
+                  rating: riderPayload.rating || '4.95',
+                  trips: riderPayload.trips || 1420,
+                  vehicle: riderPayload.vehicle || 'Bajaj Boxer 150 (Red)',
+                  plate: riderPayload.plate || 'ABJ-492-KW',
+                  avatar: riderPayload.avatar || '🛵',
+                }
+              : isOrderOnTheWay
+                ? {
+                    id: 'bolt-rider-01',
+                    name: 'Musa Ibrahim',
+                    phone: '+234 803 294 1194',
+                    rating: '4.95',
+                    trips: 1420,
+                    vehicle: 'Bajaj Boxer 150 (Red)',
+                    plate: 'ABJ-492-KW',
+                    avatar: '🛵',
+                  }
+                : null;
 
           if (!exists) {
             // Newly routed order or multi-store transfer not yet present in local state
@@ -4504,7 +4683,13 @@ export default function App() {
                 outOfStockProposal: mergeProposalField(o.outOfStockProposal, riderPayload.outOfStockProposal),
                 replacementProposal: mergeProposalField(o.replacementProposal, riderPayload.replacementProposal),
                 boltStatus: updated.bolt_status || o.boltStatus,
-                boltRider: riderObj || o.boltRider,
+                boltRider: riderObj ? { ...(o.boltRider || {}), ...riderObj } : o.boltRider,
+                boltRideId: riderObj?.rideId || o.boltRideId || null,
+                boltProvider: riderObj?.provider || o.boltProvider || null,
+                boltIsSandbox: riderObj?.isSandbox !== undefined ? Boolean(riderObj.isSandbox) : Boolean(o.boltIsSandbox),
+                boltTrackingCode: riderObj?.trackingCode || updated.bolt_tracking_code || o.boltTrackingCode || null,
+                boltTrackingUrl: riderObj?.trackingUrl || o.boltTrackingUrl || null,
+                boltFallbackProposal: riderPayload.boltFallbackProposal !== undefined ? riderPayload.boltFallbackProposal : (o.boltFallbackProposal || null),
                 boltCoords: updated.bolt_coords || o.boltCoords,
                 eta: updated.eta || o.eta,
                 courierSearching: updated.status === 'Looking for Courier',
@@ -11877,7 +12062,11 @@ Support: help@getit.ng | Abuja, Nigeria`;
     );
     broadcastLiveEvent('ORDER_UPDATE', { orderId: ordObj.id, ...dispatchPatch });
     if (isDriverReady) {
-      notifyCourierDispatched({ id: ordObj.id, storeName: firstStopName }, liveRiderPayload.name);
+      const assignKey = `${ordObj.id}::${boltRes.rideId || 'live'}::${liveRiderPayload.name || 'rider'}`;
+      if (!notifiedBoltAssignedRef.current.has(assignKey)) {
+        notifiedBoltAssignedRef.current.add(assignKey);
+        notifyCourierDispatched({ id: ordObj.id, storeName: firstStopName }, liveRiderPayload.name);
+      }
     }
     updateDatabaseOrderStatus(ordObj.id, dispatchPatch).catch(() => {});
   };
@@ -21828,10 +22017,41 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                           {/* On-Demand Interactive Courier Map */}
                           {isBoltMapOpen && (
-                            <View style={[styles.boltTrackingMapWrap, { marginTop: 10 }]}>
+                            <View style={[styles.boltTrackingMapWrap, { marginTop: 10, position: 'relative' }]}>
                               <MapView
+                                ref={(r) => {
+                                  if (r) orderTrackingMapRefs.current[ord.id] = r;
+                                }}
                                 style={styles.boltTrackingMap}
                                 initialRegion={getOrderRegion(ord)}
+                                onMapReady={() => {
+                                  const mapObj = orderTrackingMapRefs.current?.[ord.id];
+                                  if (!mapObj || typeof mapObj.fitToCoordinates !== 'function') return;
+                                  const pts = [];
+                                  const hLat = Number(ord.deliveryLocation?.latitude || pinnedLocation?.latitude);
+                                  const hLng = Number(ord.deliveryLocation?.longitude || pinnedLocation?.longitude);
+                                  if (Number.isFinite(hLat) && Number.isFinite(hLng)) pts.push({ latitude: hLat, longitude: hLng });
+                                  (Array.isArray(ord.stops) ? ord.stops : []).forEach((s) => {
+                                    const sLat = Number(s.latitude);
+                                    const sLng = Number(s.longitude);
+                                    if (Number.isFinite(sLat) && Number.isFinite(sLng)) pts.push({ latitude: sLat, longitude: sLng });
+                                  });
+                                  const rLat = Number(ord.boltCoords?.latitude);
+                                  const rLng = Number(ord.boltCoords?.longitude);
+                                  if (Number.isFinite(rLat) && Number.isFinite(rLng) && Math.abs(rLat) > 0.001) {
+                                    pts.push({ latitude: rLat, longitude: rLng });
+                                  }
+                                  if (pts.length >= 2) {
+                                    setTimeout(() => {
+                                      try {
+                                        mapObj.fitToCoordinates(pts, {
+                                          edgePadding: { top: 48, right: 44, bottom: 48, left: 44 },
+                                          animated: true,
+                                        });
+                                      } catch {}
+                                    }, 250);
+                                  }
+                                }}
                                 scrollEnabled={true}
                                 zoomEnabled={true}
                               >
@@ -21865,12 +22085,23 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                       longitude: Number(firstStore.longitude) || 7.439559,
                                     }];
                                   }
-                                  const riderStart = ord.riderOrigin && ord.riderOrigin.latitude
-                                    ? { latitude: Number(ord.riderOrigin.latitude), longitude: Number(ord.riderOrigin.longitude) }
-                                    : {
-                                        latitude: (Number(storeWps[0]?.latitude) || 9.124943) - 0.0072,
-                                        longitude: (Number(storeWps[0]?.longitude) || 7.439559) - 0.0065,
-                                      };
+                                  const isRealLiveBoltMap = isLiveProductionBoltOrder(ord);
+                                  const liveBoltPt =
+                                    isRealLiveBoltMap &&
+                                    Number.isFinite(Number(ord.boltCoords?.latitude)) &&
+                                    Number.isFinite(Number(ord.boltCoords?.longitude)) &&
+                                    Math.abs(Number(ord.boltCoords?.latitude)) > 0.001
+                                      ? { latitude: Number(ord.boltCoords.latitude), longitude: Number(ord.boltCoords.longitude) }
+                                      : null;
+
+                                  const riderStart = liveBoltPt
+                                    ? liveBoltPt
+                                    : ord.riderOrigin && ord.riderOrigin.latitude
+                                      ? { latitude: Number(ord.riderOrigin.latitude), longitude: Number(ord.riderOrigin.longitude) }
+                                      : {
+                                          latitude: (Number(storeWps[0]?.latitude) || 9.124943) - 0.0072,
+                                          longitude: (Number(storeWps[0]?.longitude) || 7.439559) - 0.0065,
+                                        };
                                   const directFallback = buildDirectLegsBetweenWaypoints([
                                     riderStart,
                                     ...storeWps,
@@ -21886,13 +22117,37 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                                   const fullRoutePoints =
                                     hasValidRoadLegs && ord.roadRouteCoordinates && ord.roadRouteCoordinates.length > 1
-                                      ? ord.roadRouteCoordinates
+                                      ? (liveBoltPt ? [liveBoltPt, ...ord.roadRouteCoordinates] : ord.roadRouteCoordinates)
                                       : directFallback.roadPoints || [];
 
-                                  const activeRoadPoints =
+                                  const baseActivePts =
                                     hasValidRoadLegs
                                       ? ord.roadLegs[currentStopIdx]
                                       : directFallback.legs[currentStopIdx] || directFallback.legs[0] || [];
+                                  const nextLiveTarget =
+                                    allStopsPickedUp || currentStopIdx >= storeWps.length
+                                      ? { latitude: homeLat, longitude: homeLng }
+                                      : storeWps[currentStopIdx] || storeWps[0];
+                                  // For real Bolt riders, trim already-passed points so the blue line always starts cleanly under the rider's live GPS!
+                                  let activeRoadPoints = baseActivePts;
+                                  if (liveBoltPt) {
+                                    if (baseActivePts.length > 1) {
+                                      let bestIdx = 0;
+                                      let bestD = Infinity;
+                                      for (let pi = 0; pi < baseActivePts.length; pi++) {
+                                        const d =
+                                          Math.pow(baseActivePts[pi].latitude - liveBoltPt.latitude, 2) +
+                                          Math.pow(baseActivePts[pi].longitude - liveBoltPt.longitude, 2);
+                                        if (d < bestD) {
+                                          bestD = d;
+                                          bestIdx = pi;
+                                        }
+                                      }
+                                      activeRoadPoints = [liveBoltPt, ...baseActivePts.slice(bestIdx)];
+                                    } else {
+                                      activeRoadPoints = [liveBoltPt, nextLiveTarget];
+                                    }
+                                  }
 
                                   return (
                                     <>
@@ -22124,10 +22379,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                                   return Boolean(ord.status === 'On the Way' || (isRealLiveBolt && ord.boltRider?.hasRealDriver) || (ord.courierArrivedOutside && allStopsPickedUp)) ? (
                                     <Marker
+                                      key={`rider-pin-${ord.id}-${isRealLiveBolt ? 'live' : 'sim'}`}
                                       coordinate={riderOnBlueLine}
                                       title={`🏍️ ${ord.boltRider?.name || 'Bolt Rider'} (${isRealLiveBolt ? 'Bolt Live' : 'Courier'})`}
                                       description={ord.journeyAlert || 'Live courier tracking'}
                                       anchor={{ x: 0.5, y: 0.72 }}
+                                      zIndex={999}
+                                      tracksViewChanges={true}
                                     >
                                       <View style={styles.googleMapsRiderMarkerContainer}>
                                         {/* Floating Rider Tag above motorbike */}
@@ -22150,6 +22408,48 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                   ) : null;
                                 })()}
                               </MapView>
+
+                              {/* Floating 1-Tap Center Rider + Route Button on Live Tracking Map */}
+                              {ord.boltCoords?.latitude && ord.boltCoords?.longitude ? (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    const mapObj = orderTrackingMapRefs.current?.[ord.id];
+                                    if (!mapObj) return;
+                                    const pts = [
+                                      { latitude: Number(ord.boltCoords.latitude), longitude: Number(ord.boltCoords.longitude) },
+                                    ];
+                                    const hLat = Number(ord.deliveryLocation?.latitude || pinnedLocation?.latitude);
+                                    const hLng = Number(ord.deliveryLocation?.longitude || pinnedLocation?.longitude);
+                                    if (Number.isFinite(hLat) && Number.isFinite(hLng)) pts.push({ latitude: hLat, longitude: hLng });
+                                    (Array.isArray(ord.stops) ? ord.stops : []).forEach((s) => {
+                                      const sLat = Number(s.latitude);
+                                      const sLng = Number(s.longitude);
+                                      if (Number.isFinite(sLat) && Number.isFinite(sLng)) pts.push({ latitude: sLat, longitude: sLng });
+                                    });
+                                    try {
+                                      mapObj.fitToCoordinates(pts, {
+                                        edgePadding: { top: 48, right: 44, bottom: 48, left: 44 },
+                                        animated: true,
+                                      });
+                                    } catch {}
+                                  }}
+                                  activeOpacity={0.85}
+                                  style={{
+                                    position: 'absolute',
+                                    top: 10,
+                                    right: 10,
+                                    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 6,
+                                    borderRadius: 18,
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                  }}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>🎯 Center Rider</Text>
+                                </TouchableOpacity>
+                              ) : null}
                             </View>
                           )}
                         </View>

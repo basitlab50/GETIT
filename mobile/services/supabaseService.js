@@ -695,6 +695,10 @@ export async function getDatabaseOrders() {
               isTerminal: Boolean(riderMeta.isTerminal),
               vehicleOptionName: riderMeta.vehicleOptionName || 'Send Motorbike',
               estimatedPrice: riderMeta.estimatedPrice || null,
+              etaSeconds: riderMeta.etaSeconds ?? null,
+              initialEtaSeconds: riderMeta.initialEtaSeconds ?? null,
+              initialPickupDistKm: riderMeta.initialPickupDistKm ?? null,
+              bearing: riderMeta.bearing ?? null,
               error: riderMeta.error || riderMeta.boltError || null,
               boltFallbackProposal: riderMeta.boltFallbackProposal || null,
             }
