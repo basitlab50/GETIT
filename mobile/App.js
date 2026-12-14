@@ -4620,6 +4620,9 @@ export default function App() {
             ...(defaultStoreMatch || {}),
             id: dbStore.id,
             name: dbStore.name,
+            ownerId: meta.ownerId || dbStore.ownerId || dbStore.owner_id || defaultStoreMatch?.ownerId || null,
+            ownerEmail: meta.ownerEmail || dbStore.ownerEmail || dbStore.owner_email || defaultStoreMatch?.ownerEmail || null,
+            ownerPhone: meta.ownerPhone || dbStore.ownerPhone || dbStore.owner_phone || defaultStoreMatch?.ownerPhone || null,
             storeType: isPharmacy ? 'pharmacy' : 'grocery',
             primaryDepartmentId: resolvedDeptId,
             storeTypeFormat: resolvedFormat,
@@ -4840,6 +4843,9 @@ export default function App() {
           latitude: Number(dbStore.latitude) || 9.0882,
           longitude: Number(dbStore.longitude) || 7.4933,
           phone: dbStore.phone || '+234 800 000 0000',
+          ownerId: meta.ownerId || dbStore.ownerId || dbStore.owner_id || null,
+          ownerEmail: meta.ownerEmail || dbStore.ownerEmail || dbStore.owner_email || null,
+          ownerPhone: meta.ownerPhone || dbStore.ownerPhone || dbStore.owner_phone || dbStore.phone || null,
           image: optimizeImageUrl(meta.image || 'https://images.unsplash.com/photo-1578916171728-46686eac8d58?auto=format&fit=crop&w=500&q=65', 500, 65),
           description: `${dbStore.name} — partner store live on GETIT Abuja.`,
           products: [],
@@ -4926,6 +4932,9 @@ export default function App() {
               latitude: Number(dbStore.latitude) || s.latitude,
               longitude: Number(dbStore.longitude) || s.longitude,
               phone: dbStore.phone || s.phone,
+              ownerId: meta.ownerId || dbStore.ownerId || dbStore.owner_id || s.ownerId || null,
+              ownerEmail: meta.ownerEmail || dbStore.ownerEmail || dbStore.owner_email || s.ownerEmail || null,
+              ownerPhone: meta.ownerPhone || dbStore.ownerPhone || dbStore.owner_phone || s.ownerPhone || null,
               deliveryFee: dbStore.delivery_fee ? `₦${Number(dbStore.delivery_fee).toLocaleString()}` : s.deliveryFee,
               isOpen: isOpenBool,
               is_open: isOpenBool,
@@ -5950,6 +5959,9 @@ export default function App() {
             let updated = {
               ...(defaultStoreMatch || {}),
               ...st,
+              ownerId: st.ownerId || meta.ownerId || defaultStoreMatch?.ownerId || null,
+              ownerEmail: st.ownerEmail || meta.ownerEmail || defaultStoreMatch?.ownerEmail || null,
+              ownerPhone: st.ownerPhone || meta.ownerPhone || defaultStoreMatch?.ownerPhone || null,
               primaryDepartmentId: resolvedDeptId,
               storeTypeFormat: resolvedFormat,
               storeTypeLabel:
@@ -10693,10 +10705,15 @@ export default function App() {
     // 4. Owner email match
     if (currentUser.email && st.ownerEmail && currentUser.email.toLowerCase().trim() === st.ownerEmail.toLowerCase().trim()) return true;
 
-    // 5. Strict phone match (minimum 10 digits to prevent false positives)
+    // 5. Strict phone match (check BOTH store public phone AND store ownerPhone so changing shop WhatsApp never drops ownership!)
     const uPhone = (currentUser.phone || '').replace(/\D/g, '');
-    const sPhone = (st.phone || st.ownerPhone || '').replace(/\D/g, '');
-    if (uPhone.length >= 10 && sPhone.length >= 10 && uPhone.slice(-10) === sPhone.slice(-10)) {
+    const sPhone = (st.phone || '').replace(/\D/g, '');
+    const oPhone = (st.ownerPhone || '').replace(/\D/g, '');
+    if (
+      uPhone.length >= 10 &&
+      ((sPhone.length >= 10 && uPhone.slice(-10) === sPhone.slice(-10)) ||
+        (oPhone.length >= 10 && uPhone.slice(-10) === oPhone.slice(-10)))
+    ) {
       return true;
     }
     return false;
@@ -15129,6 +15146,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
             const formatId = meta.storeTypeFormat || (isPharmStore ? 'pharmacy' : undefined);
             return {
               ...dbStore,
+              ownerId: meta.ownerId || dbStore.ownerId || dbStore.owner_id || null,
+              ownerEmail: meta.ownerEmail || dbStore.ownerEmail || dbStore.owner_email || null,
+              ownerPhone: meta.ownerPhone || dbStore.ownerPhone || dbStore.owner_phone || null,
               primaryDepartmentId: deptId,
               storeTypeFormat: formatId,
               storeTypeLabel: meta.storeTypeLabel,
@@ -15165,9 +15185,11 @@ Support: help@getit.ng | Abuja, Nigeria`;
         if (existingSeller.storeId && st.id === existingSeller.storeId) return true;
         if (existingSeller.id && st.ownerId && String(st.ownerId) === String(existingSeller.id)) return true;
         if (existingSeller.email && st.ownerEmail && existingSeller.email.toLowerCase().trim() === st.ownerEmail.toLowerCase().trim()) return true;
-        const stPhone = (st.phone || st.ownerPhone || '').replace(/\D/g, '');
-        if (userPhoneClean.length >= 10 && stPhone.length >= 10) {
-          if (userPhoneClean.slice(-10) === stPhone.slice(-10)) return true;
+        const stPhone = (st.phone || '').replace(/\D/g, '');
+        const stOwnerPhone = (st.ownerPhone || '').replace(/\D/g, '');
+        if (userPhoneClean.length >= 10) {
+          if (stPhone.length >= 10 && userPhoneClean.slice(-10) === stPhone.slice(-10)) return true;
+          if (stOwnerPhone.length >= 10 && userPhoneClean.slice(-10) === stOwnerPhone.slice(-10)) return true;
         }
         return false;
       });
@@ -15891,11 +15913,18 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
     const resolvedMessagingAllowed = isPharm ? true : editStoreAllowMessaging;
 
+    const resolvedOwnerId = currentMerchantStore?.ownerId || currentUser?.id || null;
+    const resolvedOwnerEmail = currentMerchantStore?.ownerEmail || currentUser?.email || null;
+    const resolvedOwnerPhone = currentMerchantStore?.ownerPhone || currentUser?.phone || null;
+
     const updatedObj = {
       name: editStoreName.trim(),
       address: editStoreAddress.trim() || 'Nigeria',
       categoryLabel: editStoreCategory.trim() || 'Gourmet Groceries & Deli',
       phone: editStorePhone.trim(),
+      ownerId: resolvedOwnerId,
+      ownerEmail: resolvedOwnerEmail,
+      ownerPhone: resolvedOwnerPhone,
       deliveryFee: currentMerchantStore?.deliveryFee || '₦1,200',
       description: editStoreDescription.trim() || `${editStoreName.trim()} — verified partner store live on GETIT.`,
       latitude: finalLat,
@@ -15942,6 +15971,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
         name: updatedObj.name,
         address: updatedObj.address,
         phone: updatedObj.phone,
+        ownerId: resolvedOwnerId,
+        ownerEmail: resolvedOwnerEmail,
+        ownerPhone: resolvedOwnerPhone,
         latitude: finalLat,
         longitude: finalLng,
         allowCustomerMessaging: resolvedMessagingAllowed,

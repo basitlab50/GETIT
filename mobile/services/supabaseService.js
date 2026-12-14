@@ -878,6 +878,9 @@ export async function createDatabaseStore(store) {
       is24Hours: Boolean(store.is24Hours),
       image: resolvedCoverImage,
       allowCustomerMessaging: store.allowCustomerMessaging !== undefined ? Boolean(store.allowCustomerMessaging) : true,
+      ownerId: store.ownerId || store.owner_id || null,
+      ownerEmail: store.ownerEmail || store.owner_email || null,
+      ownerPhone: store.ownerPhone || store.owner_phone || store.phone || null,
     };
 
     const record = {
@@ -1220,6 +1223,9 @@ export function parseStoreMetadata(dbStore) {
   return {
     isOpen: isOpenVal,
     allowCustomerMessaging: allowCustomerMessagingVal,
+    ownerId: meta.ownerId || dbStore.owner_id || dbStore.ownerId || null,
+    ownerEmail: meta.ownerEmail || dbStore.owner_email || dbStore.ownerEmail || null,
+    ownerPhone: meta.ownerPhone || dbStore.owner_phone || dbStore.ownerPhone || null,
     openTime: meta.openTime || dbStore.open_time || '08:00 AM',
     closeTime: meta.closeTime || dbStore.close_time || '10:00 PM',
     operatingDays: meta.operatingDays || dbStore.operating_days || 'Mon - Sun (Daily)',
@@ -1276,7 +1282,10 @@ export async function updateDatabaseStore(storeId, updates) {
       updates.specialisationSubcategories !== undefined ||
       updates.specialisationProducts !== undefined ||
       updates.regulatoryStatus !== undefined ||
-      updates.pharmacist !== undefined
+      updates.pharmacist !== undefined ||
+      updates.ownerId !== undefined ||
+      updates.ownerEmail !== undefined ||
+      updates.ownerPhone !== undefined
     ) {
       let meta = { city: 'Abuja' };
       try {
@@ -1302,6 +1311,9 @@ export async function updateDatabaseStore(storeId, updates) {
       if (updates.specialisationProducts !== undefined) meta.specialisationProducts = updates.specialisationProducts;
       if (updates.regulatoryStatus !== undefined) meta.regulatoryStatus = updates.regulatoryStatus;
       if (updates.pharmacist !== undefined) meta.pharmacist = updates.pharmacist;
+      if (updates.ownerId !== undefined) meta.ownerId = updates.ownerId;
+      if (updates.ownerEmail !== undefined) meta.ownerEmail = updates.ownerEmail;
+      if (updates.ownerPhone !== undefined) meta.ownerPhone = updates.ownerPhone;
       meta.city = 'Abuja';
 
       dbUpdates.city = JSON.stringify(meta);
