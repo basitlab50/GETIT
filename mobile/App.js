@@ -2096,6 +2096,20 @@ export default function App() {
   const [editStoreLongitude, setEditStoreLongitude] = useState(7.4933);
   const [editStoreAllowMessaging, setEditStoreAllowMessaging] = useState(true);
   const [storeMapModalVisible, setStoreMapModalVisible] = useState(false);
+  // Merchant Google Maps-style live address & landmark autocomplete state
+  const [merchantAddrSuggestions, setMerchantAddrSuggestions] = useState([]);
+  const [isSearchingMerchantAddr, setIsSearchingMerchantAddr] = useState(false);
+  const [showMerchantAddrDropdown, setShowMerchantAddrDropdown] = useState(false);
+  const [storeMapSearchQuery, setStoreMapSearchQuery] = useState('');
+  const [showStoreMapSearchDropdown, setShowStoreMapSearchDropdown] = useState(false);
+  const merchantAddrDebounceRef = useRef(null);
+  const merchantAddrSearchSeqRef = useRef(0);
+  // Merchant signup address autocomplete state
+  const [regAddrSuggestions, setRegAddrSuggestions] = useState([]);
+  const [isSearchingRegAddr, setIsSearchingRegAddr] = useState(false);
+  const [showRegAddrDropdown, setShowRegAddrDropdown] = useState(false);
+  const regAddrDebounceRef = useRef(null);
+  const regAddrSearchSeqRef = useRef(0);
   const [storeMapRegion, setStoreMapRegion] = useState({
     latitude: 9.0882,
     longitude: 7.4933,
@@ -6362,6 +6376,320 @@ export default function App() {
 
     // Direct search
     await searchPlacesOnline(mapSearchText, []);
+  };
+
+  // --- MERCHANT GOOGLE MAPS-STYLE LIVE ADDRESS & LANDMARK AUTOCOMPLETE ---
+  const getLocalNigeriaSuggestions = (rawQuery) => {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (q.length < 2) return [];
+    const tokens = q.split(/[\s,]+/).filter((t) => t.length >= 2);
+    return SEARCHABLE_LOCATIONS.filter((item) => {
+      const hay = `${item.name || ''} ${item.district || ''} ${item.city || ''} ${item.landmark || ''}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      return tokens.length > 1 && tokens.every((t) => hay.includes(t));
+    })
+      .slice(0, 6)
+      .map((item) => {
+        const sub = [item.district, item.city].filter(Boolean).join(', ');
+        const fullAddr = item.name && sub && !item.name.toLowerCase().includes((item.district || '').toLowerCase())
+          ? `${item.name}, ${sub}`
+          : item.name || sub;
+        return {
+          id: `local-${item.id}`,
+          name: item.name,
+          subtitle: sub || 'Abuja, Nigeria',
+          fullAddress: fullAddr,
+          latitude: Number(item.latitude),
+          longitude: Number(item.longitude),
+          source: 'local',
+        };
+      });
+  };
+
+  const fetchNigeriaPlaceSuggestions = async (rawQuery, biasLat = 9.0765, biasLng = 7.4820) => {
+    const cleanQ = String(rawQuery || '').trim();
+    if (cleanQ.length < 2) return [];
+
+    const isNigeriaCoord = (lat, lon, country) => {
+      if (country && !String(country).toLowerCase().includes('nigeria')) return false;
+      return Number.isFinite(lat) && Number.isFinite(lon) && lat >= 4.0 && lat <= 14.2 && lon >= 2.5 && lon <= 15.0;
+    };
+
+    const queryPhoton = async (qStr) => {
+      const qWithCountry = qStr.toLowerCase().includes('nigeria') ? qStr : `${qStr}, Nigeria`;
+      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(qWithCountry)}&lat=${biasLat}&lon=${biasLng}&limit=12`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => ({}));
+      const feats = Array.isArray(data?.features) ? data.features : [];
+      return feats
+        .filter((f) => {
+          const [lon, lat] = f.geometry?.coordinates || [];
+          return isNigeriaCoord(lat, lon, f.properties?.country);
+        })
+        .map((f, idx) => {
+          const p = f.properties || {};
+          const [lon, lat] = f.geometry.coordinates;
+          const primaryName = p.name || p.street || qStr;
+          const subParts = [
+            p.street && p.street !== primaryName ? p.street : null,
+            p.district,
+            p.city,
+            p.state,
+          ].filter(Boolean);
+          const subtitle = subParts.length > 0 ? subParts.join(', ') : 'Nigeria';
+          const fullAddress =
+            subParts.length > 0 && !primaryName.toLowerCase().includes(subParts[0].toLowerCase())
+              ? `${primaryName}, ${subParts.slice(0, 3).join(', ')}`
+              : primaryName;
+          return {
+            id: `photon-${p.osm_id || idx}-${lat.toFixed(4)}-${lon.toFixed(4)}`,
+            name: primaryName,
+            subtitle,
+            fullAddress,
+            latitude: Number(lat),
+            longitude: Number(lon),
+            source: 'photon',
+          };
+        });
+    };
+
+    let onlineResults = [];
+    try {
+      // If user typed a specific plot/house/shop prefix (e.g. "Plot 14 Gana Street"), query the street/landmark core FIRST
+      // so generic words like "Plot" or "No." never drown out the real street match!
+      const strippedPrefix = cleanQ.replace(/^(plot|no\.?|number|suite|shop|block|flat|house|unit)\s*[a-z0-9/-]+[\s,]+/i, '').trim();
+      if (strippedPrefix.length >= 3 && strippedPrefix.toLowerCase() !== cleanQ.toLowerCase()) {
+        const [coreHits, fullHits] = await Promise.all([
+          queryPhoton(strippedPrefix),
+          queryPhoton(cleanQ),
+        ]);
+        onlineResults = [...coreHits, ...fullHits];
+      } else {
+        onlineResults = await queryPhoton(cleanQ);
+      }
+    } catch {
+      // Fallback below
+    }
+
+    // Nominatim Nigeria fallback if Photon had no results
+    if (onlineResults.length === 0) {
+      try {
+        const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=ng&addressdetails=1&limit=8&q=${encodeURIComponent(cleanQ)}`;
+        const nomRes = await fetch(nomUrl, {
+          headers: { 'User-Agent': 'GETIT-Nigeria-App/1.0' },
+        });
+        if (nomRes.ok) {
+          const rows = await nomRes.json().catch(() => []);
+          if (Array.isArray(rows)) {
+            onlineResults = rows
+              .filter((r) => isNigeriaCoord(Number(r.lat), Number(r.lon), 'Nigeria'))
+              .map((r, idx) => {
+                const parts = String(r.display_name || '').split(',').map((s) => s.trim()).filter(Boolean);
+                const primaryName = parts[0] || cleanQ;
+                const subtitle = parts.slice(1, 4).join(', ') || 'Nigeria';
+                return {
+                  id: `nom-${r.place_id || idx}`,
+                  name: primaryName,
+                  subtitle,
+                  fullAddress: parts.slice(0, 4).join(', ') || primaryName,
+                  latitude: Number(r.lat),
+                  longitude: Number(r.lon),
+                  source: 'nominatim',
+                };
+              });
+          }
+        }
+      } catch {
+        // silent
+      }
+    }
+
+    // Deduplicate nearby identical matches
+    const deduped = [];
+    for (const item of onlineResults) {
+      const exists = deduped.some(
+        (x) =>
+          (x.name.toLowerCase() === item.name.toLowerCase() && x.subtitle.toLowerCase() === item.subtitle.toLowerCase()) ||
+          (Math.abs(x.latitude - item.latitude) < 0.0008 && Math.abs(x.longitude - item.longitude) < 0.0008 && x.name.toLowerCase() === item.name.toLowerCase())
+      );
+      if (!exists) deduped.push(item);
+    }
+    return deduped.slice(0, 10);
+  };
+
+  const triggerMerchantAddressAutocomplete = (text, target = 'profile') => {
+    const clean = String(text || '');
+    if (target === 'map') {
+      setStoreMapSearchQuery(clean);
+      setShowStoreMapSearchDropdown(true);
+    } else {
+      setEditStoreAddress(clean);
+      setShowMerchantAddrDropdown(true);
+    }
+
+    if (merchantAddrDebounceRef.current) {
+      clearTimeout(merchantAddrDebounceRef.current);
+    }
+
+    if (clean.trim().length < 2) {
+      setMerchantAddrSuggestions([]);
+      setIsSearchingMerchantAddr(false);
+      return;
+    }
+
+    // 1. Instant 0ms local Abuja/Nigeria landmark matches
+    const localHits = getLocalNigeriaSuggestions(clean);
+    if (localHits.length > 0) {
+      setMerchantAddrSuggestions(localHits);
+    }
+
+    // 2. Debounced live online Google Maps-style suggestions (250ms)
+    const seq = ++merchantAddrSearchSeqRef.current;
+    setIsSearchingMerchantAddr(true);
+    merchantAddrDebounceRef.current = setTimeout(async () => {
+      try {
+        const biasLat = Number(userLiveCoords?.latitude || editStoreLatitude || 9.0765);
+        const biasLng = Number(userLiveCoords?.longitude || editStoreLongitude || 7.4820);
+        const onlineHits = await fetchNigeriaPlaceSuggestions(clean, biasLat, biasLng);
+        if (seq !== merchantAddrSearchSeqRef.current) return;
+        const merged = [
+          ...localHits,
+          ...onlineHits.filter(
+            (oh) =>
+              !localHits.some(
+                (lh) =>
+                  lh.name.toLowerCase() === oh.name.toLowerCase() ||
+                  (Math.abs(lh.latitude - oh.latitude) < 0.0012 && Math.abs(lh.longitude - oh.longitude) < 0.0012)
+              )
+          ),
+        ].slice(0, 10);
+        setMerchantAddrSuggestions(merged);
+      } finally {
+        if (seq === merchantAddrSearchSeqRef.current) {
+          setIsSearchingMerchantAddr(false);
+        }
+      }
+    }, 250);
+  };
+
+  const handleSelectMerchantAddressSuggestion = (place, fromMapModal = false) => {
+    if (!place) return;
+    const lat = Number(place.latitude);
+    const lng = Number(place.longitude);
+    const formatted = place.fullAddress || place.name || '';
+
+    // Preserve any plot/shop number prefix the merchant already typed (e.g. "Plot 14 ") when selecting the matching street
+    const currentTyped = String(fromMapModal ? storeMapSearchQuery : editStoreAddress || '').trim();
+    const prefixMatch = currentTyped.match(/^((?:plot|no\.?|number|suite|shop|block|flat|house|unit)\s*[a-z0-9/-]+(?:[\s,]+|$))/i);
+    const finalAddress =
+      !fromMapModal && prefixMatch && !formatted.toLowerCase().startsWith(prefixMatch[1].trim().toLowerCase())
+        ? `${prefixMatch[1].trim().replace(/,$/, '')}, ${formatted}`
+        : formatted;
+
+    setEditStoreAddress(finalAddress);
+    setStoreMapSearchQuery(place.name || formatted);
+    setShowMerchantAddrDropdown(false);
+    setShowStoreMapSearchDropdown(false);
+
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      setEditStoreLatitude(lat);
+      setEditStoreLongitude(lng);
+      const nextReg = {
+        latitude: lat,
+        longitude: lng,
+        latitudeDelta: 0.0038,
+        longitudeDelta: 0.0038,
+      };
+      setStoreMapRegion(nextReg);
+      if (storeMiniMapRef.current) {
+        storeMiniMapRef.current.animateToRegion(nextReg, 450);
+      }
+      if (storeFullMapRef.current) {
+        storeFullMapRef.current.animateToRegion(nextReg, 450);
+      }
+    }
+  };
+
+  const handleRegAddressTextChange = (text) => {
+    setAuthSignupAddress(text);
+    setShowRegAddrDropdown(true);
+
+    if (regAddrDebounceRef.current) {
+      clearTimeout(regAddrDebounceRef.current);
+    }
+
+    if (!text || text.trim().length < 2) {
+      setRegAddrSuggestions([]);
+      setIsSearchingRegAddr(false);
+      return;
+    }
+
+    const localHits = getLocalNigeriaSuggestions(text);
+    if (localHits.length > 0) {
+      setRegAddrSuggestions(localHits);
+    }
+
+    const seq = ++regAddrSearchSeqRef.current;
+    setIsSearchingRegAddr(true);
+    regAddrDebounceRef.current = setTimeout(async () => {
+      try {
+        const biasLat = Number(userLiveCoords?.latitude || regStoreLatitude || 9.0765);
+        const biasLng = Number(userLiveCoords?.longitude || regStoreLongitude || 7.4820);
+        const onlineHits = await fetchNigeriaPlaceSuggestions(text, biasLat, biasLng);
+        if (seq !== regAddrSearchSeqRef.current) return;
+        const merged = [
+          ...localHits,
+          ...onlineHits.filter(
+            (oh) =>
+              !localHits.some(
+                (lh) =>
+                  lh.name.toLowerCase() === oh.name.toLowerCase() ||
+                  (Math.abs(lh.latitude - oh.latitude) < 0.0012 && Math.abs(lh.longitude - oh.longitude) < 0.0012)
+              )
+          ),
+        ].slice(0, 8);
+        setRegAddrSuggestions(merged);
+      } finally {
+        if (seq === regAddrSearchSeqRef.current) {
+          setIsSearchingRegAddr(false);
+        }
+      }
+    }, 250);
+  };
+
+  const handleSelectRegAddressSuggestion = (place) => {
+    if (!place) return;
+    const lat = Number(place.latitude);
+    const lng = Number(place.longitude);
+    const formatted = place.fullAddress || place.name || '';
+    const currentTyped = String(authSignupAddress || '').trim();
+    const prefixMatch = currentTyped.match(/^((?:plot|no\.?|number|suite|shop|block|flat|house|unit)\s*[a-z0-9/-]+(?:[\s,]+|$))/i);
+    const finalAddress =
+      prefixMatch && !formatted.toLowerCase().startsWith(prefixMatch[1].trim().toLowerCase())
+        ? `${prefixMatch[1].trim().replace(/,$/, '')}, ${formatted}`
+        : formatted;
+
+    setAuthSignupAddress(finalAddress);
+    setShowRegAddrDropdown(false);
+
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      setRegStoreLatitude(lat);
+      setRegStoreLongitude(lng);
+      const nextReg = {
+        latitude: lat,
+        longitude: lng,
+        latitudeDelta: 0.004,
+        longitudeDelta: 0.004,
+      };
+      setRegStoreMapRegion(nextReg);
+      if (regMiniMapRef.current) {
+        regMiniMapRef.current.animateToRegion(nextReg, 450);
+      }
+      if (regFullMapRef.current) {
+        regFullMapRef.current.animateToRegion(nextReg, 450);
+      }
+    }
   };
 
   const handleGetLiveLocation = async () => {
@@ -15420,6 +15748,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
     const lng = Number(currentMerchantStore?.longitude) || 7.4933;
     setEditStoreName(currentMerchantStore?.name || '');
     setEditStoreAddress(currentMerchantStore?.address || '');
+    setStoreMapSearchQuery('');
+    setMerchantAddrSuggestions([]);
+    setShowMerchantAddrDropdown(false);
+    setShowStoreMapSearchDropdown(false);
     setEditStoreCategory(currentMerchantStore?.categoryLabel || 'Gourmet Groceries & Deli');
     setEditStorePhone(currentMerchantStore?.phone || '');
     setEditStoreDeliveryFee(String(currentMerchantStore?.deliveryFee || '1200').replace(/\D/g, ''));
@@ -18301,21 +18633,75 @@ Support: help@getit.ng | Abuja, Nigeria`;
                           })}
                         </ScrollView>
 
-                        {/* 2. Physical Street Address & Landmark Input */}
-                        <View style={[styles.luxeInputBox, { marginTop: 4, marginBottom: 10, backgroundColor: '#FFFFFF' }]}>
-                          <View style={styles.luxeInputIconWrap}>
-                            <Text style={styles.luxeInputIcon}>🏪</Text>
+                        {/* 2. Physical Street Address & Landmark Input (with Google Maps-style live autocomplete) */}
+                        <View style={{ marginTop: 4, marginBottom: 10 }}>
+                          <View style={[styles.luxeInputBox, { marginTop: 0, marginBottom: 0, backgroundColor: '#FFFFFF' }]}>
+                            <View style={styles.luxeInputIconWrap}>
+                              <Text style={styles.luxeInputIcon}>🏪</Text>
+                            </View>
+                            <View style={styles.luxeInputContent}>
+                              <Text style={styles.luxeInputLabel}>2. STREET ADDRESS / PLAZA / LANDMARK *</Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                <TextInput
+                                  style={[styles.luxeTextInput, { flex: 1 }]}
+                                  placeholder="Type street, plaza, or landmark (e.g. Banex, Gana St)..."
+                                  placeholderTextColor="#A8A29E"
+                                  value={authSignupAddress}
+                                  onChangeText={handleRegAddressTextChange}
+                                  onFocus={() => {
+                                    if (regAddrSuggestions.length > 0) setShowRegAddrDropdown(true);
+                                  }}
+                                />
+                                {isSearchingRegAddr && (
+                                  <ActivityIndicator size="small" color={COLORS.emeraldPrimary} style={{ marginRight: 6 }} />
+                                )}
+                                {authSignupAddress.length > 0 && (
+                                  <TouchableOpacity
+                                    onPress={() => {
+                                      setAuthSignupAddress('');
+                                      setRegAddrSuggestions([]);
+                                      setShowRegAddrDropdown(false);
+                                    }}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                  >
+                                    <Text style={{ color: '#94A3B8', fontSize: 14, fontWeight: '700', paddingHorizontal: 4 }}>✕</Text>
+                                  </TouchableOpacity>
+                                )}
+                              </View>
+                            </View>
                           </View>
-                          <View style={styles.luxeInputContent}>
-                            <Text style={styles.luxeInputLabel}>2. STREET ADDRESS / PLAZA / LANDMARK *</Text>
-                            <TextInput
-                              style={styles.luxeTextInput}
-                              placeholder="e.g. Plot 14 Gana Street, Opposite Transcorp"
-                              placeholderTextColor="#A8A29E"
-                              value={authSignupAddress}
-                              onChangeText={setAuthSignupAddress}
-                            />
-                          </View>
+
+                          {showRegAddrDropdown && regAddrSuggestions.length > 0 && (
+                            <View style={[styles.mapSuggestionsDropdown, { marginTop: 4 }]}>
+                              <ScrollView
+                                nestedScrollEnabled
+                                style={{ maxHeight: 200 }}
+                                keyboardShouldPersistTaps="handled"
+                              >
+                                {regAddrSuggestions.map((place) => (
+                                  <TouchableOpacity
+                                    key={place.id}
+                                    style={styles.mapSuggestionRow}
+                                    onPress={() => handleSelectRegAddressSuggestion(place)}
+                                    activeOpacity={0.75}
+                                  >
+                                    <View style={styles.mapSuggestionPinIconWrap}>
+                                      <Text style={{ fontSize: 13 }}>📍</Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text style={styles.mapSuggestionTitle} numberOfLines={1}>
+                                        {place.name}
+                                      </Text>
+                                      <Text style={styles.mapSuggestionSubtitle} numberOfLines={1}>
+                                        {place.subtitle}
+                                      </Text>
+                                    </View>
+                                    <Text style={styles.mapSuggestionArrow}>➔</Text>
+                                  </TouchableOpacity>
+                                ))}
+                              </ScrollView>
+                            </View>
+                          )}
                         </View>
 
                         {/* 3. Interactive Storefront Mini-Map Pin */}
@@ -30131,7 +30517,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                   </View>
                 </View>
 
-                {/* Address */}
+                {/* Address with Google Maps-Style Live Autocomplete Suggestions */}
                 <View style={styles.editProfileInputGroup}>
                   <Text style={styles.editProfileInputLabel}>PHYSICAL ADDRESS / LANDMARK *</Text>
                   <View style={styles.editProfileInputWrap}>
@@ -30139,12 +30525,88 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     <TextInput
                       style={styles.editProfileInput}
                       value={editStoreAddress}
-                      onChangeText={setEditStoreAddress}
-                      placeholder="e.g. Plot 14 Gana Street, Maitama, Abuja"
+                      onChangeText={(txt) => triggerMerchantAddressAutocomplete(txt, 'profile')}
+                      onFocus={() => {
+                        if (merchantAddrSuggestions.length > 0) setShowMerchantAddrDropdown(true);
+                      }}
+                      placeholder="Type street, plaza, or landmark (e.g. Plot 14 Gana St, Banex)..."
                       placeholderTextColor="#94A3B8"
+                      returnKeyType="search"
                     />
+                    {isSearchingMerchantAddr && (
+                      <ActivityIndicator size="small" color={COLORS.emeraldPrimary} style={{ marginRight: 6 }} />
+                    )}
+                    {editStoreAddress.length > 0 && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setEditStoreAddress('');
+                          setMerchantAddrSuggestions([]);
+                          setShowMerchantAddrDropdown(false);
+                        }}
+                        style={styles.editProfileClearBtn}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Text style={{ color: '#94A3B8', fontSize: 14, fontWeight: '700' }}>✕</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
-                  <Text style={styles.editProfileInputHint}>Riders and shoppers navigate here for pickup orders</Text>
+
+                  {/* Live Google Maps-Style Suggestions Dropdown */}
+                  {showMerchantAddrDropdown && (merchantAddrSuggestions.length > 0 || isSearchingMerchantAddr) && (
+                    <View style={[styles.mapSuggestionsDropdown, { marginTop: 6 }]}>
+                      {isSearchingMerchantAddr && merchantAddrSuggestions.length === 0 ? (
+                        <View style={{ padding: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <ActivityIndicator size="small" color={COLORS.emeraldPrimary} />
+                          <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>
+                            Searching streets &amp; landmarks nearby...
+                          </Text>
+                        </View>
+                      ) : (
+                        <ScrollView
+                          nestedScrollEnabled
+                          style={{ maxHeight: 230 }}
+                          keyboardShouldPersistTaps="handled"
+                        >
+                          {merchantAddrSuggestions.map((place) => {
+                            const lowerName = String(place.name || '').toLowerCase();
+                            const icon =
+                              lowerName.includes('pharmacy') || lowerName.includes('medix') || lowerName.includes('clinic')
+                                ? '💊'
+                                : lowerName.includes('supermarket') || lowerName.includes('mart') || lowerName.includes('mall') || lowerName.includes('plaza')
+                                  ? '🛒'
+                                  : lowerName.includes('hotel') || lowerName.includes('hilton')
+                                    ? '🏨'
+                                    : '📍';
+                            return (
+                              <TouchableOpacity
+                                key={place.id}
+                                style={styles.mapSuggestionRow}
+                                onPress={() => handleSelectMerchantAddressSuggestion(place, false)}
+                                activeOpacity={0.7}
+                              >
+                                <View style={styles.mapSuggestionPinIconWrap}>
+                                  <Text style={{ fontSize: 13 }}>{icon}</Text>
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.mapSuggestionTitle} numberOfLines={1}>
+                                    {place.name}
+                                  </Text>
+                                  <Text style={styles.mapSuggestionSubtitle} numberOfLines={1}>
+                                    {place.subtitle}
+                                  </Text>
+                                </View>
+                                <Text style={styles.mapSuggestionArrow}>➔</Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </ScrollView>
+                      )}
+                    </View>
+                  )}
+
+                  <Text style={styles.editProfileInputHint}>
+                    Start typing to pick a matching street or landmark — your map pin below jumps straight there automatically
+                  </Text>
                 </View>
 
                 {/* Phone */}
@@ -30475,6 +30937,71 @@ Support: help@getit.ng | Abuja, Nigeria`;
             >
               <Text style={styles.storeMapModalConfirmHeaderText}>Done</Text>
             </TouchableOpacity>
+          </View>
+
+          {/* Google Maps-Style Live Search Bar inside Fullscreen Storefront Pin Modal */}
+          <View style={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 6, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', zIndex: 30 }}>
+            <View style={styles.mapSearchInputBox}>
+              <Text style={styles.mapSearchIcon}>🔍</Text>
+              <TextInput
+                style={styles.mapSearchInput}
+                placeholder="Search street, plaza, estate, or landmark..."
+                placeholderTextColor="#94A3B8"
+                value={storeMapSearchQuery}
+                onChangeText={(txt) => triggerMerchantAddressAutocomplete(txt, 'map')}
+                onFocus={() => {
+                  if (merchantAddrSuggestions.length > 0) setShowStoreMapSearchDropdown(true);
+                }}
+                returnKeyType="search"
+              />
+              {isSearchingMerchantAddr && (
+                <ActivityIndicator size="small" color={COLORS.emeraldPrimary} style={{ marginRight: 6 }} />
+              )}
+              {storeMapSearchQuery.length > 0 && (
+                <TouchableOpacity
+                  style={styles.mapSearchClearBtn}
+                  onPress={() => {
+                    setStoreMapSearchQuery('');
+                    setMerchantAddrSuggestions([]);
+                    setShowStoreMapSearchDropdown(false);
+                  }}
+                >
+                  <Text style={{ color: COLORS.textMuted, fontSize: 15, fontWeight: '700' }}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {showStoreMapSearchDropdown && merchantAddrSuggestions.length > 0 && (
+              <View style={[styles.mapSuggestionsDropdown, { marginTop: 6 }]}>
+                <ScrollView
+                  nestedScrollEnabled
+                  style={{ maxHeight: 220 }}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {merchantAddrSuggestions.map((place) => (
+                    <TouchableOpacity
+                      key={`fs-sug-${place.id}`}
+                      style={styles.mapSuggestionRow}
+                      onPress={() => handleSelectMerchantAddressSuggestion(place, true)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={styles.mapSuggestionPinIconWrap}>
+                        <Text style={{ fontSize: 13 }}>📍</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.mapSuggestionTitle} numberOfLines={1}>
+                          {place.name}
+                        </Text>
+                        <Text style={styles.mapSuggestionSubtitle} numberOfLines={1}>
+                          {place.subtitle}
+                        </Text>
+                      </View>
+                      <Text style={styles.mapSuggestionArrow}>➔</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
           </View>
 
           {/* Quick Landmark Jump Chips */}
