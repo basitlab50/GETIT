@@ -2782,10 +2782,20 @@ export default function App() {
     );
   };
 
-  // Persistent helpers for local offline storage across app reloads
+  // Persistent helpers for local offline storage across app reloads (strictly deduplicated by order.id)
   const updateAndPersistOrders = (updater) => {
     setOrders((prev) => {
-      const updated = typeof updater === 'function' ? updater(prev) : updater;
+      const rawUpdated = typeof updater === 'function' ? updater(prev) : updater;
+      const list = Array.isArray(rawUpdated) ? rawUpdated : [];
+      const seenIds = new Set();
+      const updated = [];
+      for (const item of list) {
+        if (!item || !item.id) continue;
+        const key = String(item.id);
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        updated.push(item);
+      }
       try {
         AsyncStorage.setItem('getit_orders', JSON.stringify(updated)).catch(console.warn);
       } catch (e) { }
@@ -2875,9 +2885,11 @@ export default function App() {
                 deliveryFee: preferLocalStoreAssignment ? existing.deliveryFee : (co.deliveryFee || existing.deliveryFee),
                 status: (existing.status === 'Delivered' || co.status === 'Delivered')
                   ? 'Delivered'
-                  : preferLocalStoreAssignment
-                    ? existing.status
-                    : (co.status || existing.status),
+                  : (existing.status === 'Cancelled' || co.status === 'Cancelled')
+                    ? 'Cancelled'
+                    : preferLocalStoreAssignment
+                      ? existing.status
+                      : (co.status || existing.status),
                 eta: (existing.status === 'Delivered' || co.status === 'Delivered') ? 'Delivered' : (co.eta || existing.eta),
                 courierArrivedOutside: existing.courierArrivedOutside || co.courierArrivedOutside || Boolean(co.bolt_rider?.courierArrivedOutside) || false,
                 hasNotifiedArrived: existing.hasNotifiedArrived || co.hasNotifiedArrived || Boolean(co.bolt_rider?.hasNotifiedArrived) || false,
@@ -4078,6 +4090,10 @@ export default function App() {
           journeyAlert: cancelAlert,
         };
         const nextStatus = alsoCancelWholeOrder ? 'Cancelled' : 'Looking for Courier';
+        const cancelledStops = alsoCancelWholeOrder && Array.isArray(ord.stops) && ord.stops.length > 0
+          ? ord.stops.map((st) => ({ ...st, status: 'Cancelled', pickupStatus: 'cancelled' }))
+          : undefined;
+        lastOrderMutationTimestampRef.current[ord.id] = Date.now();
         if (alsoCancelWholeOrder && Number(ord.total) > 0 && appModeRef.current === 'customer') {
           setCustomerWalletBalance((prev) => prev + Number(ord.total));
         }
@@ -4089,6 +4105,7 @@ export default function App() {
                   status: nextStatus,
                   boltStatus: 'CLIENT_CANCELLED',
                   boltRider: updatedRider,
+                  ...(cancelledStops ? { stops: cancelledStops } : {}),
                   courierSearching: false,
                   journeyAlert: cancelAlert,
                   ...(alsoCancelWholeOrder
@@ -4106,6 +4123,7 @@ export default function App() {
           status: nextStatus,
           boltStatus: 'CLIENT_CANCELLED',
           boltRider: updatedRider,
+          ...(cancelledStops ? { stops: cancelledStops } : {}),
           courierSearching: false,
           journeyAlert: cancelAlert,
         });
@@ -4113,6 +4131,7 @@ export default function App() {
           status: nextStatus,
           boltStatus: 'CLIENT_CANCELLED',
           boltRider: updatedRider,
+          ...(cancelledStops ? { stops: cancelledStops } : {}),
           journeyAlert: cancelAlert,
         }).catch(() => {});
         Alert.alert(
@@ -11053,8 +11072,11 @@ export default function App() {
   };
 
   const getMerchantStopStatus = (ord, store = currentMerchantStore) => {
+    if (!ord) return 'New Order';
+    if (ord.status === 'Cancelled') return 'Cancelled';
     const matchingStop = getMerchantStopForOrder(ord, store);
     if (matchingStop) {
+      if (matchingStop.pickupStatus === 'cancelled' || matchingStop.status === 'Cancelled') return 'Cancelled';
       if (matchingStop.pickupStatus === 'picked_up' || matchingStop.status === 'Completed') return 'Completed';
       if (matchingStop.pickupStatus === 'ready' || matchingStop.status === 'Ready for Pickup') return 'Ready for Pickup';
       if (matchingStop.pickupStatus === 'in_progress_prep' || matchingStop.pickupStatus === 'preparing' || matchingStop.status === 'Preparing') return 'Preparing';
@@ -11786,6 +11808,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
   // Component-level Live Bolt Motorbike Dispatch (callable from Merchant dispatch, Customer Fallback Approval, & Retry)
   const dispatchLiveBoltForOrder = async (ordObj, stopsForBolt, primaryStopName, overrideDeliveryMode = null) => {
+    if (!ordObj || ordObj.status === 'Cancelled' || ordObj.status === 'Delivered') {
+      Alert.alert('Order Already Closed', `Order ${ordObj?.id || ''} is already ${ordObj?.status || 'closed'} and cannot dispatch a new rider.`);
+      return;
+    }
     const firstStop = (stopsForBolt && stopsForBolt[0]) || ordObj?.storeLocation || { latitude: 9.0765, longitude: 7.4820 };
     const firstStopName = firstStop?.storeName || primaryStopName || ordObj?.storeName || 'Pickup Shop';
     const matchingStoreObj =
@@ -25805,6 +25831,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 isPrep && { backgroundColor: '#DBEAFE', borderColor: '#3B82F6' },
                                 isReady && { backgroundColor: '#DCFCE7', borderColor: '#10B981' },
                                 isDone && { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' },
+                                stopStatus === 'Cancelled' && { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' },
                               ]}
                             >
                               <Text
@@ -25814,6 +25841,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                   isPrep && { color: '#1D4ED8' },
                                   isReady && { color: '#047857' },
                                   isDone && { color: '#475569' },
+                                  stopStatus === 'Cancelled' && { color: '#B91C1C' },
                                 ]}
                               >
                                 {stopStatus}
