@@ -1809,6 +1809,7 @@ export default function App() {
   const [authSignupFullName, setAuthSignupFullName] = useState('');
   const [authSignupEmail, setAuthSignupEmail] = useState('');
   const [authSignupPhone, setAuthSignupPhone] = useState('');
+  const [authSignupDisplayPhone, setAuthSignupDisplayPhone] = useState('');
   const [authSignupAddress, setAuthSignupAddress] = useState('Maitama District, Abuja');
   const [authSignupBusinessName, setAuthSignupBusinessName] = useState('');
   const [authSignupPassword, setAuthSignupPassword] = useState('');
@@ -2455,8 +2456,13 @@ export default function App() {
         storesList.find((st) => {
           if (currentUser.id && st.ownerId && String(currentUser.id) === String(st.ownerId)) return true;
           if (currentUser.email && st.ownerEmail && currentUser.email.toLowerCase().trim() === st.ownerEmail.toLowerCase().trim()) return true;
-          const sPhone = (st.phone || st.ownerPhone || '').replace(/\D/g, '');
-          if (uPhone.length >= 10 && sPhone.length >= 10 && uPhone.slice(-10) === sPhone.slice(-10)) return true;
+          const sPhone = (st.phone || '').replace(/\D/g, '');
+          const oPhone = (st.ownerPhone || '').replace(/\D/g, '');
+          if (
+            uPhone.length >= 10 &&
+            ((sPhone.length >= 10 && uPhone.slice(-10) === sPhone.slice(-10)) ||
+              (oPhone.length >= 10 && uPhone.slice(-10) === oPhone.slice(-10)))
+          ) return true;
           return false;
         }) || null;
     }
@@ -14169,6 +14175,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         longitude: finalNewLng,
         phone: newStorePhone.trim() || currentUser?.phone || '+234 800 000 0000',
         ownerId: currentUser?.id || null,
+        ownerEmail: currentUser?.email || null,
         ownerPhone: currentUser?.phone || newStorePhone.trim(),
         rating: 5.0,
         isOpen: true,
@@ -14185,6 +14192,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         categoryLabel: taxonomyFields.storeTypeLabel,
         pharmacist: pharmacistObj,
         ownerId: currentUser?.id || null,
+        ownerEmail: currentUser?.email || null,
         ownerPhone: currentUser?.phone || newStorePhone.trim(),
         rating: 5.0,
         reviewCount: 'New',
@@ -15426,6 +15434,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
         regStoreCoverImage ||
         getDefaultStoreCoverImage(taxonomyFields.primaryDepartmentId, taxonomyFields.storeTypeFormat, newSeller.businessName);
 
+      const storePublicPhone = authSignupDisplayPhone.trim() || newSeller.phone;
+
       const newStoreObj = {
         id: storeId,
         name: newSeller.businessName,
@@ -15435,6 +15445,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         categoryLabel: taxonomyFields.storeTypeLabel,
         pharmacist: pharmacistObj,
         ownerId: newSeller.id,
+        ownerEmail: newSeller.email || null,
         ownerPhone: newSeller.phone,
         rating: 5.0,
         reviewCount: 'New',
@@ -15449,7 +15460,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         city: resolvedCity,
         latitude: resolvedLat,
         longitude: resolvedLng,
-        phone: newSeller.phone,
+        phone: storePublicPhone,
         image: chosenStoreCover,
         description: isPharm
           ? `${newSeller.businessName} — Licensed community pharmacy at ${resolvedAddress} with registered pharmacist on GETIT.`
@@ -15466,12 +15477,15 @@ Support: help@getit.ng | Abuja, Nigeria`;
         storeType: isPharm ? 'pharmacy' : 'grocery',
         ...taxonomyFields,
         pharmacist: pharmacistObj,
+        ownerId: newSeller.id,
+        ownerEmail: newSeller.email || null,
+        ownerPhone: newSeller.phone,
         address: resolvedAddress,
         district: resolvedDistrict,
         city: resolvedCity,
         latitude: resolvedLat,
         longitude: resolvedLng,
-        phone: newSeller.phone,
+        phone: storePublicPhone,
         deliveryFee: 1200,
         isOpen: true,
         image: chosenStoreCover,
@@ -15603,6 +15617,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
     setAuthLoginPassword('');
     setAuthSignupFullName('');
     setAuthSignupPhone('');
+    setAuthSignupDisplayPhone('');
     setAuthSignupEmail('');
     setAuthSignupPassword('');
     setAuthSignupAddress('');
@@ -18479,17 +18494,34 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                       <View style={styles.luxeInputBox}>
                         <View style={styles.luxeInputIconWrap}>
-                          <Text style={styles.luxeInputIcon}>📱</Text>
+                          <Text style={styles.luxeInputIcon}>🔐</Text>
                         </View>
                         <View style={styles.luxeInputContent}>
-                          <Text style={styles.luxeInputLabel}>PHONE / WHATSAPP *</Text>
+                          <Text style={styles.luxeInputLabel}>ACCOUNT SIGN-IN PHONE (PRIVATE) *</Text>
                           <TextInput
                             style={styles.luxeTextInput}
-                            placeholder="e.g. 0803 555 7788"
+                            placeholder="e.g. 0803 555 7788 (for Merchant login)"
                             placeholderTextColor="#A8A29E"
                             keyboardType="phone-pad"
                             value={authSignupPhone}
                             onChangeText={setAuthSignupPhone}
+                          />
+                        </View>
+                      </View>
+
+                      <View style={styles.luxeInputBox}>
+                        <View style={styles.luxeInputIconWrap}>
+                          <Text style={styles.luxeInputIcon}>📞</Text>
+                        </View>
+                        <View style={styles.luxeInputContent}>
+                          <Text style={styles.luxeInputLabel}>STORE PUBLIC DISPLAY PHONE (CALLS / WHATSAPP)</Text>
+                          <TextInput
+                            style={styles.luxeTextInput}
+                            placeholder="Optional — shown to customers & riders"
+                            placeholderTextColor="#A8A29E"
+                            keyboardType="phone-pad"
+                            value={authSignupDisplayPhone}
+                            onChangeText={setAuthSignupDisplayPhone}
                           />
                         </View>
                       </View>
@@ -29559,7 +29591,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
             {/* Phone & Delivery Fee Row */}
             <View style={{ flexDirection: 'row', gap: 12 }}>
               <View style={[styles.formGroup, { flex: 1 }]}>
-                <Text style={styles.formLabel}>MERCHANT PHONE *</Text>
+                <Text style={styles.formLabel}>STORE DISPLAY PHONE *</Text>
                 <TextInput
                   style={styles.formInput}
                   placeholder="+234 803 123 4567"
@@ -30641,21 +30673,54 @@ Support: help@getit.ng | Abuja, Nigeria`;
                   </Text>
                 </View>
 
-                {/* Phone */}
+                {/* 1. Private Account Sign-In Phone (Read-Only Login Identifier) */}
                 <View style={[styles.editProfileInputGroup, { marginTop: 14 }]}>
-                  <Text style={styles.editProfileInputLabel}>OFFICIAL PHONE / WHATSAPP NUMBER *</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                    <Text style={styles.editProfileInputLabel}>ACCOUNT SIGN-IN PHONE (PRIVATE)</Text>
+                    <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                      <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#065F46' }}>🔐 LOGIN ONLY</Text>
+                    </View>
+                  </View>
+                  <View style={[styles.editProfileInputWrap, { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' }]}>
+                    <Text style={styles.editProfileInputLeadingIcon}>🔐</Text>
+                    <Text style={[styles.editProfileInput, { color: '#334155', fontWeight: '700', paddingVertical: 12 }]}>
+                      {currentUser?.phone || currentMerchantStore?.ownerPhone || 'Not set'}
+                    </Text>
+                  </View>
+                  <Text style={styles.editProfileInputHint}>
+                    Used only to sign into your Merchant Portal and keep all your shops linked — never shown publicly
+                  </Text>
+                </View>
+
+                {/* 2. Store Public Display / Customer & Rider Contact Phone */}
+                <View style={[styles.editProfileInputGroup, { marginTop: 14 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                    <Text style={styles.editProfileInputLabel}>PUBLIC DISPLAY &amp; CONTACT PHONE *</Text>
+                    {(currentUser?.phone || currentMerchantStore?.ownerPhone) && editStorePhone !== (currentUser?.phone || currentMerchantStore?.ownerPhone) && (
+                      <TouchableOpacity
+                        onPress={() => setEditStorePhone(currentUser?.phone || currentMerchantStore?.ownerPhone || '')}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      >
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: COLORS.emeraldPrimary }}>
+                          Use Sign-In #
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                   <View style={styles.editProfileInputWrap}>
                     <Text style={styles.editProfileInputLeadingIcon}>📞</Text>
                     <TextInput
                       style={styles.editProfileInput}
                       value={editStorePhone}
                       onChangeText={setEditStorePhone}
-                      placeholder="e.g. +234 803 123 4567"
+                      placeholder="e.g. 0901 555 5075 (Customer & Bolt Rider line)"
                       placeholderTextColor="#94A3B8"
                       keyboardType="phone-pad"
                     />
                   </View>
-                  <Text style={styles.editProfileInputHint}>Used for order notifications and dispatch rider calls</Text>
+                  <Text style={styles.editProfileInputHint}>
+                    Shown publicly to customers and shared with Bolt riders for pickup calls — changing this never affects your login number
+                  </Text>
                 </View>
 
                 {/* Store GPS Map Location Box */}
