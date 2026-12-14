@@ -2070,13 +2070,16 @@ export default function App() {
     }
     try {
       const savedTiming = await AsyncStorage.getItem(`getit_store_timing_${storeId}`);
-      if (savedTiming) {
+      if (savedTiming && !targetStore?.openTime && targetStore?.is24Hours === undefined) {
         const parsed = JSON.parse(savedTiming);
         setStoreTiming(parsed);
       }
-      const savedLive = await AsyncStorage.getItem(`getit_store_open_status_${storeId}`);
-      if (savedLive !== null) {
-        setStoreOpenStatus(savedLive === 'true');
+      // Only fall back to local AsyncStorage if cloud store record has no explicit open/paused state
+      if (targetStore?.isOpen === undefined && targetStore?.is_open === undefined) {
+        const savedLive = await AsyncStorage.getItem(`getit_store_open_status_${storeId}`);
+        if (savedLive !== null) {
+          setStoreOpenStatus(savedLive === 'true');
+        }
       }
     } catch (e) { }
   };
@@ -4888,7 +4891,13 @@ export default function App() {
         });
       } else if (payload.eventType === 'UPDATE' && payload.new) {
         const dbStore = payload.new;
+        const targetUpdateId = dbStore.id || payload.storeId;
+        if (!targetUpdateId) return;
         const meta = parseStoreMetadata(dbStore);
+        const hasExplicitOpen =
+          dbStore.isOpen !== undefined ||
+          dbStore.is_open !== undefined ||
+          meta.isOpen !== undefined;
         const isOpenBool =
           dbStore.isOpen !== undefined
             ? Boolean(dbStore.isOpen)
@@ -4896,8 +4905,16 @@ export default function App() {
               ? Boolean(dbStore.is_open)
               : (meta.isOpen !== undefined
                 ? Boolean(meta.isOpen)
-                : true));
-        const is24H = meta.is24Hours !== undefined ? Boolean(meta.is24Hours) : Boolean(dbStore.is_24_hours);
+                : undefined));
+        const hasExplicit24H =
+          dbStore.is24Hours !== undefined ||
+          dbStore.is_24_hours !== undefined ||
+          (dbStore.city && typeof dbStore.city === 'string' && dbStore.city.startsWith('{') && dbStore.city.includes('is24Hours'));
+        const is24H = hasExplicit24H
+          ? (dbStore.is24Hours !== undefined
+              ? Boolean(dbStore.is24Hours)
+              : (meta.is24Hours !== undefined ? Boolean(meta.is24Hours) : Boolean(dbStore.is_24_hours)))
+          : undefined;
         const categoryKey = (dbStore.category || 'gourmet').toLowerCase().includes('organ')
           ? 'organic'
           : (dbStore.category || '').toLowerCase().includes('bake')
@@ -4915,9 +4932,15 @@ export default function App() {
                 ? Boolean(dbStore.allowCustomerMessaging)
                 : (dbStore.allow_customer_messaging !== undefined ? Boolean(dbStore.allow_customer_messaging) : undefined));
 
+        if (hasExplicitOpen && isOpenBool !== undefined) {
+          AsyncStorage.setItem(`getit_store_open_status_${targetUpdateId}`, String(isOpenBool)).catch(() => {});
+        }
+
         updateAndPersistStores((prev) =>
           prev.map((s) => {
-            if (s.id !== dbStore.id) return s;
+            if (s.id !== targetUpdateId) return s;
+            const resolvedOpen = hasExplicitOpen && isOpenBool !== undefined ? isOpenBool : (s.isOpen !== undefined ? Boolean(s.isOpen) : true);
+            const resolved24H = is24H !== undefined ? is24H : Boolean(s.is24Hours);
             return {
               ...s,
               name: dbStore.name || s.name,
@@ -4931,8 +4954,8 @@ export default function App() {
               pcnLicenseNo: meta.pcnLicenseNo || s.pcnLicenseNo,
               premisesLicenseNo: meta.premisesLicenseNo || s.premisesLicenseNo,
               dispensingScope: Array.isArray(meta.dispensingScope) ? meta.dispensingScope : (s.dispensingScope || []),
-              category: categoryKey || s.category,
-              categoryLabel: meta.storeTypeLabel || dbStore.category || s.categoryLabel,
+              category: dbStore.category ? categoryKey : s.category,
+              categoryLabel: meta.storeTypeLabel || dbStore.categoryLabel || dbStore.category || s.categoryLabel,
               address: dbStore.address || s.address,
               district: dbStore.district || s.district,
               latitude: Number(dbStore.latitude) || s.latitude,
@@ -4942,19 +4965,19 @@ export default function App() {
               ownerEmail: meta.ownerEmail || dbStore.ownerEmail || dbStore.owner_email || s.ownerEmail || null,
               ownerPhone: meta.ownerPhone || dbStore.ownerPhone || dbStore.owner_phone || s.ownerPhone || null,
               deliveryFee: dbStore.delivery_fee ? `₦${Number(dbStore.delivery_fee).toLocaleString()}` : s.deliveryFee,
-              isOpen: isOpenBool,
-              is_open: isOpenBool,
-              status: isOpenBool ? 'open' : 'closed',
-              isClosed: !isOpenBool,
-              openTime: meta.openTime || s.openTime,
-              closeTime: meta.closeTime || s.closeTime,
-              operatingDays: meta.operatingDays || s.operatingDays,
-              is24Hours: is24H,
+              isOpen: resolvedOpen,
+              is_open: resolvedOpen,
+              status: resolvedOpen ? 'open' : 'closed',
+              isClosed: !resolvedOpen,
+              openTime: dbStore.openTime || (dbStore.city?.startsWith?.('{') ? meta.openTime : null) || s.openTime,
+              closeTime: dbStore.closeTime || (dbStore.city?.startsWith?.('{') ? meta.closeTime : null) || s.closeTime,
+              operatingDays: dbStore.operatingDays || (dbStore.city?.startsWith?.('{') ? meta.operatingDays : null) || s.operatingDays,
+              is24Hours: resolved24H,
               allowCustomerMessaging:
                 messagingAllowed !== undefined
                   ? messagingAllowed
                   : (s.allowCustomerMessaging !== undefined ? s.allowCustomerMessaging : true),
-              image: optimizeImageUrl(meta.image || s.image, 500, 65),
+              image: optimizeImageUrl(meta.image || dbStore.image || s.image, 500, 65),
             };
           })
         );
@@ -4962,42 +4985,48 @@ export default function App() {
         if (meta.image) Image.prefetch(optimizeImageUrl(meta.image, 500, 65)).catch(() => {});
 
         setSelectedStore((prev) => {
-          if (!prev || prev.id !== dbStore.id) return prev;
+          if (!prev || prev.id !== targetUpdateId) return prev;
+          const resolvedOpen = hasExplicitOpen && isOpenBool !== undefined ? isOpenBool : (prev.isOpen !== undefined ? Boolean(prev.isOpen) : true);
+          const resolved24H = is24H !== undefined ? is24H : Boolean(prev.is24Hours);
           return {
             ...prev,
             name: dbStore.name || prev.name,
-            category: categoryKey || prev.category,
-            categoryLabel: dbStore.category || prev.categoryLabel,
+            category: dbStore.category ? categoryKey : prev.category,
+            categoryLabel: dbStore.categoryLabel || dbStore.category || prev.categoryLabel,
             address: dbStore.address || prev.address,
             district: dbStore.district || prev.district,
             latitude: Number(dbStore.latitude) || prev.latitude,
             longitude: Number(dbStore.longitude) || prev.longitude,
             phone: dbStore.phone || prev.phone,
             deliveryFee: dbStore.delivery_fee ? `₦${Number(dbStore.delivery_fee).toLocaleString()}` : prev.deliveryFee,
-            isOpen: isOpenBool,
-            is_open: isOpenBool,
-            status: isOpenBool ? 'open' : 'closed',
-            isClosed: !isOpenBool,
-            openTime: meta.openTime || prev.openTime,
-            closeTime: meta.closeTime || prev.closeTime,
-            operatingDays: meta.operatingDays || prev.operatingDays,
-            is24Hours: is24H,
+            isOpen: resolvedOpen,
+            is_open: resolvedOpen,
+            status: resolvedOpen ? 'open' : 'closed',
+            isClosed: !resolvedOpen,
+            openTime: dbStore.openTime || (dbStore.city?.startsWith?.('{') ? meta.openTime : null) || prev.openTime,
+            closeTime: dbStore.closeTime || (dbStore.city?.startsWith?.('{') ? meta.closeTime : null) || prev.closeTime,
+            operatingDays: dbStore.operatingDays || (dbStore.city?.startsWith?.('{') ? meta.operatingDays : null) || prev.operatingDays,
+            is24Hours: resolved24H,
             allowCustomerMessaging:
               messagingAllowed !== undefined
                 ? messagingAllowed
                 : (prev.allowCustomerMessaging !== undefined ? prev.allowCustomerMessaging : true),
-            image: meta.image || prev.image,
+            image: meta.image || dbStore.image || prev.image,
           };
         });
 
-        if (merchantStoreId === dbStore.id || currentMerchantStore?.id === dbStore.id) {
-          setStoreOpenStatus(isOpenBool);
-          setStoreTiming({
-            is24Hours: is24H,
-            openTime: meta.openTime,
-            closeTime: meta.closeTime,
-            operatingDays: meta.operatingDays,
-          });
+        if (merchantStoreId === targetUpdateId || currentMerchantStore?.id === targetUpdateId) {
+          if (hasExplicitOpen && isOpenBool !== undefined) {
+            setStoreOpenStatus(isOpenBool);
+          }
+          if (hasExplicit24H || dbStore.openTime || (dbStore.city && dbStore.city.startsWith('{'))) {
+            setStoreTiming((prev) => ({
+              is24Hours: is24H !== undefined ? is24H : prev.is24Hours,
+              openTime: dbStore.openTime || (dbStore.city?.startsWith?.('{') ? meta.openTime : null) || prev.openTime,
+              closeTime: dbStore.closeTime || (dbStore.city?.startsWith?.('{') ? meta.closeTime : null) || prev.closeTime,
+              operatingDays: dbStore.operatingDays || (dbStore.city?.startsWith?.('{') ? meta.operatingDays : null) || prev.operatingDays,
+            }));
+          }
         }
       } else if (payload.eventType === 'DELETE' && payload.old) {
         const deletedId = payload.old.id;
@@ -5127,7 +5156,7 @@ export default function App() {
     // 2. Instant Cross-Device Broadcast listener (Sub-50ms peer-to-peer live sync)
     const unsubscribeBroadcast = subscribeToLiveBroadcast((event) => {
       if (event.eventType === 'STORE_UPDATE') {
-        handleStorePayload({ eventType: 'UPDATE', new: event.store });
+        handleStorePayload({ eventType: 'UPDATE', storeId: event.storeId, new: { id: event.storeId, ...(event.store || {}) } });
       } else if (event.eventType === 'STORE_INSERT') {
         handleStorePayload({ eventType: 'INSERT', new: event.store });
       } else if (event.eventType === 'STORE_DELETE') {
@@ -6012,17 +6041,29 @@ export default function App() {
             };
             try {
               const timingJson = await AsyncStorage.getItem(`getit_store_timing_${st.id}`);
-              if (timingJson) {
+              if (timingJson && !st.openTime && st.is24Hours === undefined) {
                 const parsedT = JSON.parse(timingJson);
                 updated = { ...updated, ...parsedT };
               }
-              const statusVal = await AsyncStorage.getItem(`getit_store_open_status_${st.id}`);
-              if (statusVal !== null) {
-                updated.isOpen = statusVal === 'true';
-                updated.is_open = statusVal === 'true';
+              // Only fall back to local AsyncStorage open flag if store record has no explicit open state
+              if (st.isOpen === undefined && st.is_open === undefined) {
+                const statusVal = await AsyncStorage.getItem(`getit_store_open_status_${st.id}`);
+                if (statusVal !== null) {
+                  const openBool = statusVal === 'true';
+                  updated.isOpen = openBool;
+                  updated.is_open = openBool;
+                  updated.status = openBool ? 'open' : 'closed';
+                  updated.isClosed = !openBool;
+                }
+              } else {
+                const openBool = st.isOpen !== undefined ? Boolean(st.isOpen) : Boolean(st.is_open);
+                updated.isOpen = openBool;
+                updated.is_open = openBool;
+                updated.status = openBool ? 'open' : 'closed';
+                updated.isClosed = !openBool;
               }
               const imgVal = await AsyncStorage.getItem(`getit_store_image_${st.id}`);
-              if (imgVal) {
+              if (imgVal && !updated.image) {
                 updated.image = optimizeImageUrl(imgVal, 800, 80);
               }
             } catch (e) { }
@@ -10737,7 +10778,22 @@ export default function App() {
 
   useEffect(() => {
     currentMerchantStoreRef.current = currentMerchantStore;
-  }, [currentMerchantStore]);
+    if (currentMerchantStore) {
+      const storeLiveVal =
+        currentMerchantStore.isOpen !== undefined
+          ? Boolean(currentMerchantStore.isOpen)
+          : (currentMerchantStore.is_open !== undefined ? Boolean(currentMerchantStore.is_open) : true);
+      setStoreOpenStatus(storeLiveVal);
+      if (currentMerchantStore.openTime || currentMerchantStore.is24Hours !== undefined) {
+        setStoreTiming((prev) => ({
+          is24Hours: currentMerchantStore.is24Hours !== undefined ? Boolean(currentMerchantStore.is24Hours) : prev.is24Hours,
+          openTime: currentMerchantStore.openTime || prev.openTime,
+          closeTime: currentMerchantStore.closeTime || prev.closeTime,
+          operatingDays: currentMerchantStore.operatingDays || prev.operatingDays,
+        }));
+      }
+    }
+  }, [currentMerchantStore?.id, currentMerchantStore?.isOpen, currentMerchantStore?.is_open, currentMerchantStore?.is24Hours]);
 
   // Strict Security Guard: Never permit a non-seller account to stay in merchant mode
   useEffect(() => {
@@ -15257,21 +15313,39 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
       try {
         await AsyncStorage.setItem('getit_current_user', JSON.stringify(updatedSeller));
-        const savedTiming = await AsyncStorage.getItem(`getit_store_timing_${activeStoreId}`);
-        if (savedTiming) {
-          const parsedTiming = JSON.parse(savedTiming);
-          setStoreTiming(parsedTiming);
-          setStoresList((prev) =>
-            prev.map((s) => (s.id === activeStoreId ? { ...s, ...parsedTiming } : s))
-          );
+        // Respect cloud store open/timing state first; only fall back to local AsyncStorage if cloud fields are missing
+        const cloudHasTiming = Boolean(matchedStore?.openTime || matchedStore?.is24Hours !== undefined);
+        if (cloudHasTiming) {
+          setStoreTiming({
+            is24Hours: Boolean(matchedStore.is24Hours),
+            openTime: matchedStore.openTime || '08:00 AM',
+            closeTime: matchedStore.closeTime || '10:00 PM',
+            operatingDays: matchedStore.operatingDays || 'Mon - Sun (Daily)',
+          });
+        } else {
+          const savedTiming = await AsyncStorage.getItem(`getit_store_timing_${activeStoreId}`);
+          if (savedTiming) {
+            const parsedTiming = JSON.parse(savedTiming);
+            setStoreTiming(parsedTiming);
+            setStoresList((prev) =>
+              prev.map((s) => (s.id === activeStoreId ? { ...s, ...parsedTiming } : s))
+            );
+          }
         }
-        const savedLive = await AsyncStorage.getItem(`getit_store_open_status_${activeStoreId}`);
-        if (savedLive !== null) {
-          const isOpenBool = savedLive === 'true';
+        const cloudHasOpen = matchedStore?.isOpen !== undefined || matchedStore?.is_open !== undefined;
+        if (cloudHasOpen) {
+          const isOpenBool = matchedStore.isOpen !== undefined ? Boolean(matchedStore.isOpen) : Boolean(matchedStore.is_open);
           setStoreOpenStatus(isOpenBool);
-          setStoresList((prev) =>
-            prev.map((s) => (s.id === activeStoreId ? { ...s, isOpen: isOpenBool, is_open: isOpenBool } : s))
-          );
+          AsyncStorage.setItem(`getit_store_open_status_${activeStoreId}`, String(isOpenBool)).catch(() => {});
+        } else {
+          const savedLive = await AsyncStorage.getItem(`getit_store_open_status_${activeStoreId}`);
+          if (savedLive !== null) {
+            const isOpenBool = savedLive === 'true';
+            setStoreOpenStatus(isOpenBool);
+            setStoresList((prev) =>
+              prev.map((s) => (s.id === activeStoreId ? { ...s, isOpen: isOpenBool, is_open: isOpenBool, status: isOpenBool ? 'open' : 'closed', isClosed: !isOpenBool } : s))
+            );
+          }
         }
       } catch (e) { }
 
@@ -15997,7 +16071,16 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
       broadcastLiveEvent('STORE_UPDATE', {
         storeId: targetStoreId,
-        store: updatedObj,
+        store: {
+          ...updatedObj,
+          id: targetStoreId,
+          isOpen: currentMerchantStore?.isOpen !== undefined ? Boolean(currentMerchantStore.isOpen) : Boolean(storeOpenStatus),
+          is_open: currentMerchantStore?.isOpen !== undefined ? Boolean(currentMerchantStore.isOpen) : Boolean(storeOpenStatus),
+          is24Hours: currentMerchantStore?.is24Hours !== undefined ? Boolean(currentMerchantStore.is24Hours) : Boolean(storeTiming?.is24Hours),
+          openTime: currentMerchantStore?.openTime || storeTiming?.openTime || '08:00 AM',
+          closeTime: currentMerchantStore?.closeTime || storeTiming?.closeTime || '10:00 PM',
+          operatingDays: currentMerchantStore?.operatingDays || storeTiming?.operatingDays || 'Mon - Sun (Daily)',
+        },
       });
     }
 
