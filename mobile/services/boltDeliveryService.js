@@ -233,7 +233,7 @@ function buildTierOptions(categories, { isSandbox } = {}) {
   return { motorbike, parcelCar, passengerCar: passengerCar || anyOtherCar };
 }
 
-function applyMarkupToTierOption(tierOpt, markupPct = 20, { isSandbox = false } = {}) {
+function applyMarkupToTierOption(tierOpt, markupPct = 10, { isSandbox = false, maxDispatchFee = 500 } = {}) {
   if (!tierOpt) return null;
   const currencyCode = String(tierOpt.currencyCode || tierOpt.price?.currency_code || tierOpt.price?.currency || '').toUpperCase();
   const raw = Number(tierOpt.rawAmount) || extractNumericPrice(tierOpt.price) || 0;
@@ -241,14 +241,16 @@ function applyMarkupToTierOption(tierOpt, markupPct = 20, { isSandbox = false } 
   if (isSandbox || (currencyCode && currencyCode !== 'NGN') || raw < 300) {
     return null;
   }
-  const pct = Number.isFinite(Number(markupPct)) ? Number(markupPct) : 20;
-  const customerPrice = Math.round(raw * (1 + pct / 100));
+  const effectivePct = Math.min(10, Math.max(0, Number.isFinite(Number(markupPct)) ? Number(markupPct) : 10));
+  const dispatchFee = Math.min(maxDispatchFee, Math.round(raw * (effectivePct / 100)));
   return {
     ...tierOpt,
     currencyCode: currencyCode || 'NGN',
-    rawAmount: raw,
-    customerPrice,
-    markupPct: pct,
+    rawAmount: raw, // Exact Bolt cash fare paid directly to rider on arrival
+    riderCashFare: raw,
+    dispatchFee, // GETIT's capped 10% (max ₦500) online dispatch service fee
+    customerPrice: raw, // Kept equal to raw cash fare for 1-to-1 transparency with Bolt driver app
+    markupPct: effectivePct,
   };
 }
 
@@ -444,7 +446,7 @@ async function callBoltProxy(action, body = {}, opts = {}) {
   return d;
 }
 
-export async function estimateBoltRide({ stops, paymentMethods = ['business'], deliveryMode = 'motorbike_first' }) {
+export async function estimateBoltRide({ stops, paymentMethods = ['cash'], deliveryMode = 'motorbike_first' }) {
   const config = await getBoltConfig();
   const token = await getBoltAccessToken();
   const isSandbox = config.environment !== 'production';
@@ -564,18 +566,20 @@ export async function getLiveBoltCheckoutQuote({
   stops = [],
   storeLocation = null,
   deliveryLocation = null,
-  markupPct = 20,
+  markupPct = 10,
+  paymentMethods = ['cash'],
 } = {}) {
   const routeStops = buildBoltRouteStops(stops, storeLocation, deliveryLocation);
   let res = null;
 
   try {
-    // Always request live Production NGN quotes for customer checkout pricing
+    // Always request live Production NGN CASH quotes for customer checkout pricing
     res = await callBoltProxy(
       'estimate',
       {
         stops: routeStops,
         deliveryMode: 'quote_all',
+        paymentMethods,
       },
       { environment: 'production' }
     );
@@ -585,7 +589,7 @@ export async function getLiveBoltCheckoutQuote({
       return { success: false, error: proxyErr?.message || 'Could not reach Bolt pricing service.' };
     }
     try {
-      res = await estimateBoltRide({ stops: routeStops, deliveryMode: 'quote_all' });
+      res = await estimateBoltRide({ stops: routeStops, deliveryMode: 'quote_all', paymentMethods });
     } catch (directErr) {
       return { success: false, error: directErr?.message || proxyErr?.message || 'Bolt quote failed.' };
     }
@@ -610,6 +614,7 @@ export async function getLiveBoltCheckoutQuote({
   return {
     success: true,
     isSandbox: false,
+    paymentMethod: res?.paymentMethod || paymentMethods[0] || 'cash',
     motorbike,
     parcelCar,
     passengerCar,
@@ -946,6 +951,7 @@ export async function requestBoltDelivery({
   shopPhone = '',
   deliveryNote = '',
   deliveryMode = 'motorbike_only',
+  paymentMethods = ['cash'],
 }) {
   const config = await getBoltConfig();
   const isProdTarget = config.environment === 'production';
@@ -954,9 +960,11 @@ export async function requestBoltDelivery({
   const formattedCustomerPhone = normalizeE164Phone(customerPhone, '+2348032941194');
   const formattedShopPhone = shopPhone ? normalizeE164Phone(shopPhone, '') : '';
   const isPassengerFallbackApproved = String(deliveryMode).toLowerCase() === 'passenger_car_approved';
+  const isCashTrip = !Array.isArray(paymentMethods) || paymentMethods.includes('cash');
 
   const noteParts = [
     isPassengerFallbackApproved ? 'PARCEL DELIVERY ONLY (NO PASSENGER)' : null,
+    isCashTrip ? 'CASH DELIVERY - Collect Bolt fare from customer on arrival' : null,
     `GETIT Delivery #${orderId}`,
     shopName ? `PICKUP: ${shopName}${formattedShopPhone ? ` (${formattedShopPhone})` : ''}` : null,
     `DROPOFF: ${customerName} (${formattedCustomerPhone})`,
@@ -979,6 +987,7 @@ export async function requestBoltDelivery({
         est = await callBoltProxy('estimate', {
           stops: routeStops,
           deliveryMode,
+          paymentMethods,
         });
         if (est?.fareId) {
           booked = await callBoltProxy('create', {
@@ -1011,7 +1020,7 @@ export async function requestBoltDelivery({
 
       // 2. Direct Bolt OAuth fallback only if proxy was unreachable and local credentials exist
       if (!usedProxy && config.clientId && config.clientSecret) {
-        est = await estimateBoltRide({ stops: routeStops, deliveryMode });
+        est = await estimateBoltRide({ stops: routeStops, deliveryMode, paymentMethods });
         if (est?.fareId) {
           booked = await createBoltRide({
             fareId: est.fareId,
@@ -1053,6 +1062,7 @@ export async function requestBoltDelivery({
           vehicleOptionName: est?.vehicleOptionName || 'Send Motorbike',
           vehicleOptionType: est?.vehicleOptionType || 'delivery_motorbike',
           matchedKind: est?.matchedKind || 'delivery_motorbike',
+          paymentMethod: est?.paymentMethod || (isCashTrip ? 'cash' : 'business'),
           rawBoltAmount: est?.rawAmount || extractNumericPrice(est?.price) || null,
           estimatedPrice: est?.price?.amount || null,
           etaMinutes: estEtaMin,

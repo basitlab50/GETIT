@@ -168,15 +168,16 @@ export async function getBoltSandboxSession() {
   return cachedSandboxUuid;
 }
 
-export async function estimateBoltRide({ stops, paymentMethods = ['business'], deliveryMode = 'motorbike_first' }) {
+export async function estimateBoltRide({ stops, paymentMethods = ['cash'], deliveryMode = 'motorbike_first' }) {
   return callBoltProxy('estimate', { stops, paymentMethods, deliveryMode });
 }
 
-export async function getLiveBoltCheckoutQuote({ stops, markupPct = 20 }) {
-  const res = await callBoltProxy('estimate', { stops, deliveryMode: 'quote_all', environment: 'production' });
+export async function getLiveBoltCheckoutQuote({ stops, markupPct = 10, paymentMethods = ['cash'] }) {
+  const res = await callBoltProxy('estimate', { stops, deliveryMode: 'quote_all', paymentMethods, environment: 'production' });
   if (res?.isSandbox) {
     return { success: false, isSandbox: true, error: 'Bolt returned sandbox EUR quote instead of live NGN fare.' };
   }
+  const effectivePct = Math.min(10, Math.max(0, Number.isFinite(Number(markupPct)) ? Number(markupPct) : 10));
   const apply = (t) => {
     if (!t) return null;
     const raw = Number(t.rawAmount) || 0;
@@ -186,8 +187,10 @@ export async function getLiveBoltCheckoutQuote({ stops, markupPct = 20 }) {
       ...t,
       currencyCode: curr || 'NGN',
       rawAmount: raw,
-      customerPrice: Math.round(raw * (1 + Number(markupPct || 0) / 100)),
-      markupPct: Number(markupPct || 0),
+      riderCashFare: raw,
+      dispatchFee: Math.min(500, Math.round(raw * (effectivePct / 100))),
+      customerPrice: raw,
+      markupPct: effectivePct,
     };
   };
   const tiers = res?.tierOptions || {};

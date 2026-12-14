@@ -3025,7 +3025,10 @@ export default function App() {
                 boltIsSandbox: co.boltIsSandbox !== undefined ? Boolean(co.boltIsSandbox) : (co.boltRider?.isSandbox !== undefined ? Boolean(co.boltRider.isSandbox) : Boolean(existing.boltIsSandbox || existing.boltRider?.isSandbox)),
                 boltTrackingCode: co.boltTrackingCode || co.boltRider?.trackingCode || existing.boltTrackingCode || existing.boltRider?.trackingCode || null,
                 boltTrackingUrl: co.boltTrackingUrl || co.boltRider?.trackingUrl || existing.boltTrackingUrl || existing.boltRider?.trackingUrl || null,
-                paidDeliveryFee: co.paidDeliveryFee ?? existing.paidDeliveryFee ?? co.deliveryFee ?? existing.deliveryFee,
+                paidDeliveryFee: co.paidDeliveryFee ?? existing.paidDeliveryFee ?? 0,
+                boltPaymentMethod: co.boltPaymentMethod || existing.boltPaymentMethod || 'cash',
+                riderCashFare: co.riderCashFare ?? existing.riderCashFare ?? co.deliveryFee ?? existing.deliveryFee ?? 0,
+                boltDispatchFee: co.boltDispatchFee ?? existing.boltDispatchFee ?? 0,
                 boltRequestedVehicleMode: co.boltRequestedVehicleMode || existing.boltRequestedVehicleMode || 'motorbike_only',
                 boltFallbackProposal: (() => {
                   const exFb = existing.boltFallbackProposal || existing.boltRider?.boltFallbackProposal || null;
@@ -4471,7 +4474,7 @@ export default function App() {
       } finally {
         boltPollBusyRef.current = false;
       }
-    }, 4000);
+    }, 2000);
     return () => clearInterval(boltTimer);
   }, []);
 
@@ -6049,7 +6052,10 @@ export default function App() {
                 boltTrackingUrl: payload.boltTrackingUrl !== undefined ? payload.boltTrackingUrl : (payload.boltRider?.trackingUrl || o.boltTrackingUrl),
                 boltError: payload.boltError !== undefined ? payload.boltError : o.boltError,
                 boltReceipt: payload.boltReceipt !== undefined ? payload.boltReceipt : o.boltReceipt,
-                paidDeliveryFee: payload.paidDeliveryFee !== undefined ? payload.paidDeliveryFee : (o.paidDeliveryFee ?? o.deliveryFee),
+                paidDeliveryFee: payload.paidDeliveryFee !== undefined ? payload.paidDeliveryFee : (o.paidDeliveryFee ?? 0),
+                boltPaymentMethod: payload.boltPaymentMethod !== undefined ? payload.boltPaymentMethod : (o.boltPaymentMethod || 'cash'),
+                riderCashFare: payload.riderCashFare !== undefined ? payload.riderCashFare : (o.riderCashFare ?? o.deliveryFee ?? 0),
+                boltDispatchFee: payload.boltDispatchFee !== undefined ? payload.boltDispatchFee : (o.boltDispatchFee ?? 0),
                 boltRequestedVehicleMode: payload.boltRequestedVehicleMode !== undefined ? payload.boltRequestedVehicleMode : (o.boltRequestedVehicleMode || 'motorbike_only'),
                 boltFallbackProposal: (() => {
                   const inc = payload.boltFallbackProposal !== undefined ? payload.boltFallbackProposal : payload.boltRider?.boltFallbackProposal;
@@ -7307,21 +7313,20 @@ export default function App() {
     return storeOrder.map((id) => groups[id]);
   }, [cart, storesList]);
 
-  // Multi-Stop Courier Fee Calculation with Live Bolt Pricing + GETIT Logistics Markup (20% default or dynamically from cmsBusinessRules)
-  const boltMarkupPct = Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 20.0);
-  const rawCourierBase = selectedDeliveryTier === 'bolt' ? 1000 : 2000;
-  const fallbackBaseCourierFee = cart.length > 0
-    ? Math.round(rawCourierBase * (1 + boltMarkupPct / 100))
-    : 0;
+  // Bolt Cash-on-Delivery Pricing:
+  // Customer pays ONLY Items + GETIT Service/Dispatch Fee online; Bolt's exact live cash fare is paid directly to the rider on arrival!
+  // GETIT Dispatch Fee = 10% of Bolt live fare (capped at 10% and max ₦500), bundled cleanly into online Service & Dispatch.
+  const boltMarkupPct = Math.min(10, Math.max(0, Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 10.0)));
   const multiStopCount = Math.max(0, cartGroupedByStore.length - 1);
-  const multiStopFeePerShop = 700;
+  const multiStopFeePerShop = 500;
+  const fallbackCashFare = cart.length > 0 ? 1500 + multiStopCount * multiStopFeePerShop : 0;
 
   // Determine active live Bolt tier based on customer's checkout choice (defaults strictly to Send Motorbike)
-  // Strictly guard against non-NGN / sandbox fares (< ₦500 can NEVER be a real Abuja delivery fare!)
+  // Strictly guard against non-NGN / sandbox fares (< ₦300 can NEVER be a real Abuja delivery fare!)
   const isValidLiveNgnTier = (tier) =>
     Boolean(
       tier &&
-      Number(tier.customerPrice) >= 500 &&
+      Number(tier.rawAmount || tier.riderCashFare || tier.customerPrice) >= 300 &&
       (!tier.currencyCode || String(tier.currencyCode).toUpperCase() === 'NGN')
     );
 
@@ -7334,30 +7339,25 @@ export default function App() {
           : (isValidLiveNgnTier(liveBoltQuote.motorbike) ? liveBoltQuote.motorbike : null)
       : null;
 
-  const hasLiveBoltPrice =
-    cart.length > 0 &&
-    selectedDeliveryTier === 'bolt' &&
-    isValidLiveNgnTier(activeBoltQuoteTier);
+  const hasLiveBoltPrice = cart.length > 0 && isValidLiveNgnTier(activeBoltQuoteTier);
 
-  // Price shown on the Bolt Express option card (always reflects real Bolt live NGN price when available)
+  // Price shown on the Bolt Express card (exact Bolt raw cash fare paid directly to the rider on arrival)
   const boltCardDisplayTier =
     activeBoltQuoteTier ||
     (isValidLiveNgnTier(liveBoltQuote?.motorbike) ? liveBoltQuote.motorbike : null) ||
     (isValidLiveNgnTier(liveBoltQuote?.parcelCar) ? liveBoltQuote.parcelCar : null) ||
     (isValidLiveNgnTier(liveBoltQuote?.passengerCar) ? liveBoltQuote.passengerCar : null) ||
     null;
-  const boltCardDisplayPrice =
-    boltCardDisplayTier?.customerPrice ||
-    (Math.round(1000 * (1 + boltMarkupPct / 100)) + multiStopCount * multiStopFeePerShop);
-
-  const baseCourierFee = cart.length > 0
-    ? (hasLiveBoltPrice ? activeBoltQuoteTier.customerPrice : fallbackBaseCourierFee)
+  const riderCashFare = cart.length > 0
+    ? (Number(boltCardDisplayTier?.rawAmount || boltCardDisplayTier?.riderCashFare) || fallbackCashFare)
     : 0;
-  // Live Bolt estimation already prices all multi-store stops together — never double-charge multiStopSurcharge!
+  const boltCardDisplayPrice = riderCashFare;
+  const baseCourierFee = riderCashFare;
   const multiStopSurcharge = hasLiveBoltPrice ? 0 : multiStopCount * multiStopFeePerShop;
-  const deliveryFee = cart.length > 0 ? baseCourierFee + multiStopSurcharge : 0;
+  // deliveryFee holds the Bolt cash-on-arrival fare for reference, NOT added to online cartTotal!
+  const deliveryFee = riderCashFare;
 
-  // Dynamic Multi-Tier Concierge & Packaging App Fee
+  // Dynamic Multi-Tier Concierge & Packaging App Fee + Capped 10% (max ₦500) GETIT Dispatch Fee
   let conciergeRateVal = Number(cmsBusinessRules?.conciergePackagingPct ?? 5.0);
   if (Array.isArray(cmsBusinessRules?.conciergeTiers) && cmsBusinessRules.conciergeTiers.length > 0) {
     const sortedC = [...cmsBusinessRules.conciergeTiers].sort((a, b) => {
@@ -7374,8 +7374,11 @@ export default function App() {
       }
     }
   }
-  const conciergeFee = Math.round(cartSubtotal * (conciergeRateVal / 100));
-  const cartTotal = cartSubtotal + deliveryFee + conciergeFee;
+  const baseConciergeFee = Math.round(cartSubtotal * (conciergeRateVal / 100));
+  const boltDispatchFee = cart.length > 0 ? Math.min(500, Math.round(riderCashFare * (boltMarkupPct / 100))) : 0;
+  const conciergeFee = baseConciergeFee + boltDispatchFee;
+  // Customer pays ONLY Items + Service/Packaging/Dispatch online — Bolt fare is paid directly to rider on arrival!
+  const cartTotal = cartSubtotal + conciergeFee;
 
   // Participating stores list for the map with assigned sequential stop numbers
   // Follows custom reorder or defaults: Shop A (H-Medix) is Stop 1, Shop B (Abdul Basit Store) is Stop 2
@@ -10764,21 +10767,22 @@ export default function App() {
         storeName: i.storeName || stops[0]?.storeName,
       })),
       subtotal: cartSubtotal,
-      deliveryFee: deliveryFee,
-      paidDeliveryFee: deliveryFee,
+      deliveryFee: riderCashFare,
+      paidDeliveryFee: 0,
+      boltPaymentMethod: 'cash',
+      riderCashFare: riderCashFare,
+      boltDispatchFee: boltDispatchFee,
       boltRequestedVehicleMode:
-        selectedDeliveryTier === 'bolt'
-          ? selectedBoltCheckoutVehicle === 'parcelCar'
-            ? 'parcel_car_only'
-            : selectedBoltCheckoutVehicle === 'passengerCar'
-              ? 'passenger_car_approved'
-              : 'motorbike_only'
-          : 'motorbike_only',
-      boltQuotedRawAmount: activeBoltQuoteTier?.rawAmount || null,
+        selectedBoltCheckoutVehicle === 'parcelCar'
+          ? 'parcel_car_only'
+          : selectedBoltCheckoutVehicle === 'passengerCar'
+            ? 'passenger_car_approved'
+            : 'motorbike_only',
+      boltQuotedRawAmount: activeBoltQuoteTier?.rawAmount || riderCashFare || null,
       boltFallbackProposal: null,
       conciergeFee: conciergeFee,
       total: cartTotal,
-      deliveryPartner: selectedDeliveryTier,
+      deliveryPartner: 'bolt',
       deliveryPin: masterDeliveryPin,
       customerId: currentUser?.id || null,
       customerEmail: currentUser?.email || '',
@@ -10907,7 +10911,7 @@ export default function App() {
     } else {
       Alert.alert(
         'Order Confirmed! ⚡',
-        `Your order ${masterOrder.id} for ${stops[0]?.storeName} has been sent to the store. Once packaged and ready, a courier will be dispatched for pickup.`,
+        `Your order ${masterOrder.id} for ${stops[0]?.storeName} has been sent to the store.\n\nItems & service paid online: ${formatNaira(masterOrder.total)}.\n💵 Pay Bolt rider ${formatNaira(masterOrder.riderCashFare)} directly on arrival.`,
         [
           {
             text: '💬 Message Seller',
@@ -11498,6 +11502,10 @@ export default function App() {
       .map((it) => `• ${it.qty || 1}x ${it.name} (${formatNaira((it.price || 0) * (it.qty || 1))})`)
       .join('\n');
 
+    const isCashOrd = ord.boltPaymentMethod !== 'business';
+    const subVal = Number(ord.subtotal || ord.itemsSubtotal || ord.total || 0);
+    const cashVal = Number(ord.riderCashFare ?? ord.deliveryFee ?? 0);
+    const serviceVal = Number(ord.conciergeFee ?? (isCashOrd ? Math.max(0, Number(ord.total || 0) - subVal) : 0));
     const receiptText =
       `==============================
 🧾 GETIT OFFICIAL ORDER RECEIPT
@@ -11512,13 +11520,12 @@ ${ord.deliveryLocation?.landmark ? `Landmark: ${ord.deliveryLocation.landmark}\n
 PROVISIONS PURCHASED:
 ${itemsFormatted || '• 1x Provisions Order'}
 ------------------------------
-Subtotal: ${formatNaira(ord.subtotal || ord.itemsSubtotal || ord.total || 0)}
-Delivery Fee: ${formatNaira(ord.deliveryFee || 0)}
-TOTAL AMOUNT: ${formatNaira(ord.total || 0)}
+Items Subtotal: ${formatNaira(subVal)}
+${serviceVal > 0 ? `Service, Packaging & Dispatch: ${formatNaira(serviceVal)}\n` : ''}${isCashOrd ? `TOTAL PAID ONLINE: ${formatNaira(ord.total || 0)}\nBolt Delivery (Pay Rider Cash): ${formatNaira(cashVal)}` : `Delivery Fee: ${formatNaira(ord.deliveryFee || 0)}\nTOTAL AMOUNT: ${formatNaira(ord.total || 0)}`}
 Payment: Verified via Paystack Ledger
 ------------------------------
 Delivery Security PIN: ${ord.deliveryPin || 'N/A'}
-Courier: ${ord.boltRider?.name || 'Musa Ibrahim (Bolt Courier)'}
+Courier: ${ord.boltRider?.hasRealDriver ? ord.boltRider.name : 'Bolt Delivery Rider'}
 ==============================
 Delivered with GETIT • Fast Provisions Dispatch
 Support: help@getit.ng | Abuja, Nigeria`;
@@ -11878,6 +11885,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
       journeyAlert: searchingAlert,
     });
 
+    const orderPaymentMethod = ordObj?.boltPaymentMethod === 'business' ? 'business' : 'cash';
     const boltRes = await requestBoltDelivery({
       orderId: ordObj.id,
       stops: stopsForBolt,
@@ -11889,21 +11897,25 @@ Support: help@getit.ng | Abuja, Nigeria`;
       shopPhone,
       deliveryNote: ordObj?.riderDeliveryNote || ordObj?.deliveryLocation?.notes || riderDeliveryNote || '',
       deliveryMode: effectiveDeliveryMode,
+      paymentMethods: [orderPaymentMethod],
     });
 
     // 3-Tier Customer Approval Flow: Motorbike unavailable -> offer Bolt Send Parcel Car first;
     // ONLY if Parcel Car is also unavailable, offer Bolt Car (Parcel Only — No Passenger)!
     if (boltRes && !boltRes.success && boltRes.provider === 'bolt-fallback-needed' && boltRes.fallbackOffer) {
       const fb = boltRes.fallbackOffer;
-      const markupPct = Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 20.0);
+      const isCashOrder = orderPaymentMethod === 'cash';
+      const markupPct = Math.min(10, Math.max(0, Number(cmsBusinessRules?.boltDeliveryMarkupPct ?? 10.0)));
       const rawAmt = Number(fb.rawAmount) || 0;
       const fbCurr = String(fb.currencyCode || fb.price?.currency_code || '').toUpperCase();
-      const paidFee = Number(ordObj?.paidDeliveryFee ?? ordObj?.deliveryFee ?? 1200);
+      const baseFee = isCashOrder
+        ? Number(ordObj?.riderCashFare ?? ordObj?.deliveryFee ?? 1500)
+        : Number(ordObj?.paidDeliveryFee ?? ordObj?.deliveryFee ?? 1200);
       const updatedCustomerFee =
         rawAmt >= 300 && (!fbCurr || fbCurr === 'NGN')
-          ? Math.round(rawAmt * (1 + markupPct / 100))
-          : paidFee;
-      const priceDiff = updatedCustomerFee - paidFee;
+          ? (isCashOrder ? rawAmt : Math.round(rawAmt * (1 + markupPct / 100)))
+          : baseFee;
+      const priceDiff = updatedCustomerFee - baseFee;
       const isPassengerCar = fb.tier === 'passengerCar' || Boolean(fb.isPassengerCar);
       const vehicleLabel = isPassengerCar
         ? 'Bolt Car (Parcel Delivery Only — No Passenger)'
@@ -11913,6 +11925,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
       const fallbackProposal = {
         id: `bf_${ordObj.id}_${Date.now()}`,
         status: 'pending',
+        isCashOrder,
         tier: fb.tier || (isPassengerCar ? 'passengerCar' : 'parcelCar'),
         requestedDeliveryMode: isPassengerCar ? 'passenger_car_approved' : 'parcel_car_only',
         vehicleOptionName: fb.vehicleOptionName || (isPassengerCar ? 'Bolt Car' : 'Bolt Send'),
@@ -11920,7 +11933,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         isPassengerCar,
         rawBoltAmount: rawAmt,
         updatedCustomerFee,
-        paidDeliveryFee: paidFee,
+        paidDeliveryFee: baseFee,
         priceDiff,
         etaMinutes,
         shopName: firstStopName,
@@ -11928,7 +11941,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
         createdAt: Date.now(),
       };
 
-      const fbAlert = `⏳ No Bolt Motorbike nearby — awaiting customer approval for ${vehicleLabel} (${formatNaira(updatedCustomerFee)}).`;
+      const fbAlert = `⏳ No Bolt Motorbike nearby — awaiting customer approval for ${vehicleLabel} (${formatNaira(updatedCustomerFee)}${isCashOrder ? ' cash on arrival' : ''}).`;
       const fbRider = {
         id: `bolt-fallback-${ordObj.id}`,
         name: 'Awaiting Customer Vehicle Approval',
@@ -11966,7 +11979,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
       if (appModeRef.current === 'merchant') {
         Alert.alert(
           'Motorbike Unavailable — Sent Option to Customer 🚗',
-          `No Bolt Send Motorbike is available near ${firstStopName} right now.\n\nWe sent the customer an option to accept ${vehicleLabel} for ${formatNaira(updatedCustomerFee)}${priceDiff < 0 ? ` (${formatNaira(Math.abs(priceDiff))} refund to their wallet)` : priceDiff > 0 ? ` (+${formatNaira(priceDiff)} extra)` : ' (no extra charge)'} or keep waiting for a motorbike.`
+          `No Bolt Send Motorbike is available near ${firstStopName} right now.\n\nWe sent the customer an option to accept ${vehicleLabel} for ${formatNaira(updatedCustomerFee)}${isCashOrder ? ' (paid in cash to rider on arrival)' : priceDiff < 0 ? ` (${formatNaira(Math.abs(priceDiff))} refund to their wallet)` : priceDiff > 0 ? ` (+${formatNaira(priceDiff)} extra)` : ' (no extra charge)'} or keep waiting for a motorbike.`
         );
       }
       return;
@@ -12068,6 +12081,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
       boltError: null,
       boltFallbackProposal: resolvedFb,
       boltRequestedVehicleMode: effectiveDeliveryMode,
+      boltPaymentMethod: boltRes.paymentMethod || orderPaymentMethod,
+      ...(boltRes.rawBoltAmount ? { riderCashFare: Number(boltRes.rawBoltAmount), deliveryFee: Number(boltRes.rawBoltAmount) } : {}),
       stops: stopsForBolt,
       courierSearching: !isDriverReady,
       courierArrivedOutside: false,
@@ -12104,8 +12119,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
     const propId = proposal.id || order.id;
     if (resolvedBoltFallbackIdsRef.current.has(propId)) return;
 
+    const isCashOrder = proposal.isCashOrder !== undefined ? Boolean(proposal.isCashOrder) : order.boltPaymentMethod !== 'business';
     const priceDiff = Number(proposal.priceDiff) || 0;
-    if (priceDiff > 0 && customerWalletBalance < priceDiff) {
+    if (!isCashOrder && priceDiff > 0 && customerWalletBalance < priceDiff) {
       Alert.alert(
         'Insufficient GETIT Wallet Balance 💳',
         `This delivery vehicle costs ${formatNaira(priceDiff)} extra, and your GETIT Wallet balance is ${formatNaira(customerWalletBalance)}.\n\nPlease top up your wallet or tap "Keep Waiting for Motorbike".`
@@ -12117,30 +12133,34 @@ Support: help@getit.ng | Abuja, Nigeria`;
     lastOrderMutationTimestampRef.current[order.id] = Date.now();
     setCustomerDismissedBoltFallbackId(propId);
 
-    // Wallet refund (if fallback car is cheaper) or top-up charge (if more expensive)
-    if (priceDiff < 0) {
-      const refundAmount = Math.abs(priceDiff);
-      setCustomerWalletBalance((prev) => prev + refundAmount);
-    } else if (priceDiff > 0) {
-      setCustomerWalletBalance((prev) => Math.max(0, prev - priceDiff));
+    // Only adjust GETIT Wallet for legacy prepaid ('business') delivery orders; on Cash trips the customer pays the rider directly on arrival!
+    if (!isCashOrder) {
+      if (priceDiff < 0) {
+        const refundAmount = Math.abs(priceDiff);
+        setCustomerWalletBalance((prev) => prev + refundAmount);
+      } else if (priceDiff > 0) {
+        setCustomerWalletBalance((prev) => Math.max(0, prev - priceDiff));
+      }
     }
 
-    const updatedDeliveryFee = Number(proposal.updatedCustomerFee) || Number(order.deliveryFee) || 1200;
-    const updatedTotal = Math.max(
-      0,
-      (Number(order.subtotal) || 0) + updatedDeliveryFee + (Number(order.conciergeFee) || 0)
-    );
+    const updatedDeliveryFee = Number(proposal.updatedCustomerFee) || Number(order.riderCashFare ?? order.deliveryFee) || 1500;
+    const updatedTotal = isCashOrder
+      ? Number(order.total || ((Number(order.subtotal) || 0) + (Number(order.conciergeFee) || 0)))
+      : Math.max(0, (Number(order.subtotal) || 0) + updatedDeliveryFee + (Number(order.conciergeFee) || 0));
     const acceptedProposal = {
       ...proposal,
       status: 'accepted',
       decidedAt: Date.now(),
     };
     const nextMode = proposal.requestedDeliveryMode || (proposal.isPassengerCar ? 'passenger_car_approved' : 'parcel_car_only');
-    const acceptAlert = `✅ Customer approved ${proposal.vehicleLabel} (${formatNaira(updatedDeliveryFee)}). Dispatching now...`;
+    const acceptAlert = isCashOrder
+      ? `✅ Customer approved ${proposal.vehicleLabel} (${formatNaira(updatedDeliveryFee)} cash on arrival). Dispatching now...`
+      : `✅ Customer approved ${proposal.vehicleLabel} (${formatNaira(updatedDeliveryFee)}). Dispatching now...`;
 
     const acceptPatch = {
       deliveryFee: updatedDeliveryFee,
-      paidDeliveryFee: updatedDeliveryFee,
+      riderCashFare: isCashOrder ? updatedDeliveryFee : order.riderCashFare,
+      paidDeliveryFee: isCashOrder ? 0 : updatedDeliveryFee,
       total: updatedTotal,
       boltRequestedVehicleMode: nextMode,
       boltFallbackProposal: acceptedProposal,
@@ -12153,7 +12173,12 @@ Support: help@getit.ng | Abuja, Nigeria`;
     broadcastLiveEvent('ORDER_UPDATE', { orderId: order.id, ...acceptPatch });
     updateDatabaseOrderStatus(order.id, acceptPatch).catch(() => {});
 
-    if (priceDiff < 0) {
+    if (isCashOrder) {
+      Alert.alert(
+        'Dispatching Approved Vehicle! 🚗',
+        `Booking ${proposal.vehicleLabel} now. You will pay ${formatNaira(updatedDeliveryFee)} directly to the driver on arrival.`
+      );
+    } else if (priceDiff < 0) {
       Alert.alert(
         'Wallet Refunded & Dispatching! 💰',
         `${formatNaira(Math.abs(priceDiff))} has been refunded instantly to your GETIT Wallet.\n\nWe are now booking your ${proposal.vehicleLabel}!`
@@ -12852,11 +12877,14 @@ Support: help@getit.ng | Abuja, Nigeria`;
       return it;
     });
 
+    const isCashOrder = order.boltPaymentMethod !== 'business';
     const activeSubtotal = updatedItems.reduce(
       (sum, it) => (it.refunded ? sum : sum + Number(it.price) * (Number(it.qty) || 1)),
       0
     );
-    const activeTotal = activeSubtotal + (Number(order.deliveryFee) || 0);
+    const activeTotal = isCashOrder
+      ? activeSubtotal + (Number(order.conciergeFee) || 0)
+      : activeSubtotal + (Number(order.paidDeliveryFee ?? order.deliveryFee) || 0) + (Number(order.conciergeFee) || 0);
 
     let updatedStops = order.stops;
     if (Array.isArray(order.stops) && order.stops.length > 0) {
@@ -12943,8 +12971,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
       return it;
     });
 
+    const isCashOrder = order.boltPaymentMethod !== 'business';
     const allItemsRefunded = updatedItems.length > 0 && updatedItems.every((it) => it.refunded || it.status === 'refunded');
-    const totalRefundToCredit = allItemsRefunded ? refundAmount + (Number(order.deliveryFee) || 0) : refundAmount;
+    const paidOnlineDelivery = isCashOrder ? 0 : (Number(order.paidDeliveryFee ?? order.deliveryFee) || 0);
+    const paidOnlineConcierge = Number(order.conciergeFee) || 0;
+    const totalRefundToCredit = allItemsRefunded
+      ? refundAmount + paidOnlineDelivery + paidOnlineConcierge
+      : refundAmount;
 
     // Refund item amount (plus delivery fee if entire order is now refunded) to customer wallet
     setCustomerWalletBalance((prev) => prev + totalRefundToCredit);
@@ -12953,7 +12986,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
       (sum, it) => (it.refunded ? sum : sum + Number(it.price) * (Number(it.qty) || 1)),
       0
     );
-    const activeTotal = allItemsRefunded ? 0 : activeSubtotal + (Number(order.deliveryFee) || 0);
+    const activeTotal = allItemsRefunded
+      ? 0
+      : activeSubtotal + paidOnlineDelivery + paidOnlineConcierge;
 
     let updatedStops = order.stops;
     if (Array.isArray(order.stops) && order.stops.length > 0) {
@@ -13279,10 +13314,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
     return alternatives.slice(0, 5);
   };
 
-  // Enrich an Out-of-Stock alternative shop with live Bolt multi-stop / full-transfer pricing
+  // Enrich an Out-of-Stock alternative shop with live Bolt multi-stop / full-transfer cash pricing
   const enrichAlternativeWithLiveBolt = (order, proposal, alt) => {
     if (!order || !proposal || !alt) return alt;
-    const paidDelivery = Number(order.paidDeliveryFee ?? order.deliveryFee ?? 1200);
+    const isCashOrder = order.boltPaymentMethod !== 'business';
+    const baseDelivery = isCashOrder
+      ? Number(order.riderCashFare ?? order.deliveryFee ?? 1500)
+      : Number(order.paidDeliveryFee ?? order.deliveryFee ?? 1200);
     const propKey = proposal.id || 'oos';
     const multiKey = `${order.id}::${propKey}::${alt.storeId}::multistore`;
     const fullKey = `${order.id}::${propKey}::${alt.storeId}::full_transfer`;
@@ -13290,37 +13328,38 @@ Support: help@getit.ng | Abuja, Nigeria`;
     const fullQ = oosLiveBoltQuotes[fullKey] || null;
 
     let multiStoreExtraDeliveryFee = alt.multiStoreExtraDeliveryFee;
-    let multiStoreTotalDeliveryFee = paidDelivery + alt.multiStoreExtraDeliveryFee;
-    let multiStoreNetDiff = alt.multiStoreNetDiff;
+    let multiStoreTotalDeliveryFee = baseDelivery + alt.multiStoreExtraDeliveryFee;
+    // On Cash-to-Rider orders, online wallet diff is ONLY item price diff (Bolt cash fare is paid directly to rider on arrival!)
+    let multiStoreNetDiff = isCashOrder ? alt.itemPriceDiff : alt.multiStoreNetDiff;
     let multiBoltExtraBaseFee = alt.boltExtraBaseFee;
     let multiGetitExtraMargin = alt.getitExtraDeliveryMargin;
     let isMultiStoreLiveBolt = false;
 
-    if (multiQ && !multiQ.loading && Number(multiQ.liveCustomerFee) >= 500) {
-      multiStoreTotalDeliveryFee = Number(multiQ.liveCustomerFee);
-      multiStoreExtraDeliveryFee = multiStoreTotalDeliveryFee - paidDelivery; // positive = top-up, negative = wallet refund!
-      multiStoreNetDiff = alt.itemPriceDiff + multiStoreExtraDeliveryFee;
-      const prevRaw = Number(order.boltQuotedRawAmount) || Math.round(paidDelivery / (1 + boltMarkupPct / 100));
-      multiBoltExtraBaseFee = Number(multiQ.liveRawAmount || 0) - prevRaw;
-      multiGetitExtraMargin = multiStoreExtraDeliveryFee - multiBoltExtraBaseFee;
+    if (multiQ && !multiQ.loading && Number(multiQ.liveCustomerFee) >= 300) {
+      multiStoreTotalDeliveryFee = Number(multiQ.liveRawAmount || multiQ.liveCustomerFee);
+      multiStoreExtraDeliveryFee = multiStoreTotalDeliveryFee - baseDelivery;
+      multiStoreNetDiff = isCashOrder ? alt.itemPriceDiff : alt.itemPriceDiff + multiStoreExtraDeliveryFee;
+      multiBoltExtraBaseFee = multiStoreExtraDeliveryFee;
+      multiGetitExtraMargin = 0;
       isMultiStoreLiveBolt = true;
     }
 
     let fullOrderExtraDeliveryFee = alt.fullOrderExtraDeliveryFee;
-    let fullOrderTotalDeliveryFee = paidDelivery;
+    let fullOrderTotalDeliveryFee = baseDelivery;
     let fullOrderNetDiff = alt.fullOrderNetDiff;
     let isFullOrderLiveBolt = false;
 
-    if (fullQ && !fullQ.loading && Number(fullQ.liveCustomerFee) >= 500) {
-      fullOrderTotalDeliveryFee = Number(fullQ.liveCustomerFee);
-      fullOrderExtraDeliveryFee = fullOrderTotalDeliveryFee - paidDelivery; // positive = farther shop, negative = closer shop refund!
-      fullOrderNetDiff = alt.fullOrderNetDiff + fullOrderExtraDeliveryFee;
+    if (fullQ && !fullQ.loading && Number(fullQ.liveCustomerFee) >= 300) {
+      fullOrderTotalDeliveryFee = Number(fullQ.liveRawAmount || fullQ.liveCustomerFee);
+      fullOrderExtraDeliveryFee = fullOrderTotalDeliveryFee - baseDelivery;
+      fullOrderNetDiff = isCashOrder ? alt.fullOrderNetDiff : alt.fullOrderNetDiff + fullOrderExtraDeliveryFee;
       isFullOrderLiveBolt = true;
     }
 
     return {
       ...alt,
-      paidDeliveryBaseline: paidDelivery,
+      isCashOrder,
+      paidDeliveryBaseline: baseDelivery,
       multiStoreExtraDeliveryFee,
       multiStoreTotalDeliveryFee,
       multiStoreNetDiff,
@@ -13431,6 +13470,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
               storeLocation: t.stops[0],
               deliveryLocation: destLoc,
               markupPct: boltMarkupPct,
+              paymentMethods: [pendingOutOfStockOrder.boltPaymentMethod === 'business' ? 'business' : 'cash'],
             });
             if (cancelled) return;
             if (quote?.success) {
@@ -13510,8 +13550,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
       return it;
     });
 
+    const isCashOrder = order.boltPaymentMethod !== 'business';
     const allItemsRefunded = updatedItems.length > 0 && updatedItems.every((it) => it.refunded || it.status === 'refunded');
-    const totalRefundToCredit = allItemsRefunded ? refundAmount + (Number(order.deliveryFee) || 0) : refundAmount;
+    const paidOnlineDelivery = isCashOrder ? 0 : (Number(order.paidDeliveryFee ?? order.deliveryFee) || 0);
+    const paidOnlineConcierge = Number(order.conciergeFee) || 0;
+    const totalRefundToCredit = allItemsRefunded
+      ? refundAmount + paidOnlineDelivery + paidOnlineConcierge
+      : refundAmount;
 
     // 1. Credit wallet
     setCustomerWalletBalance((prev) => prev + totalRefundToCredit);
@@ -13551,7 +13596,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
       (sum, it) => (it.refunded ? sum : sum + Number(it.price) * (Number(it.qty) || 1)),
       0
     );
-    const activeTotal = allItemsRefunded ? 0 : activeSubtotal + (Number(order.deliveryFee) || 0);
+    const activeTotal = allItemsRefunded
+      ? 0
+      : activeSubtotal + paidOnlineDelivery + paidOnlineConcierge;
 
     const resolvedProposal = {
       ...proposal,
@@ -13595,7 +13642,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
     Alert.alert(
       'Refund Credited to Wallet ✅',
       allItemsRefunded
-        ? `${formatNaira(totalRefundToCredit)} (including delivery fee) has been credited to your GETIT wallet balance.`
+        ? `${formatNaira(totalRefundToCredit)} (${isCashOrder ? 'including service fee' : 'including delivery fee'}) has been credited to your GETIT wallet balance.`
         : `${formatNaira(refundAmount)} has been credited to your GETIT wallet balance. ${proposal.storeName} will prepare and deliver your remaining items.`
     );
   };
@@ -13630,7 +13677,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
             ? Boolean(selectedAlternative.canMoveFullOrder ?? selectedAlternative.isFullTransfer)
             : Boolean(selectedAlternative.isFullTransfer);
 
-    const paidDeliveryBaseline = Number(order.paidDeliveryFee ?? order.deliveryFee ?? 1200);
+    const isCashOrder = order.boltPaymentMethod !== 'business';
+    const paidDeliveryBaseline = isCashOrder
+      ? Number(order.riderCashFare ?? order.deliveryFee ?? 1500)
+      : Number(order.paidDeliveryFee ?? order.deliveryFee ?? 1200);
     const appliedExtraDeliveryFee = isFullTransfer
       ? Number(selectedAlternative.fullOrderExtraDeliveryFee ?? 0)
       : Number(selectedAlternative.multiStoreExtraDeliveryFee ?? selectedAlternative.extraDeliveryFee ?? 700);
@@ -13742,7 +13792,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
         0
       );
       const updatedFullDeliveryFee = Math.max(0, paidDeliveryBaseline + appliedExtraDeliveryFee);
-      const newTotal = newSubtotal + updatedFullDeliveryFee + (Number(order.conciergeFee) || 0);
+      const newTotal = isCashOrder
+        ? newSubtotal + (Number(order.conciergeFee) || 0)
+        : newSubtotal + updatedFullDeliveryFee + (Number(order.conciergeFee) || 0);
       const totalItemsQty = updatedItems.reduce((sum, it) => sum + (Number(it.qty) || 1), 0);
 
       const singleStop = {
@@ -13790,7 +13842,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
         itemsCount: totalItemsQty,
         subtotal: newSubtotal,
         deliveryFee: updatedFullDeliveryFee,
-        paidDeliveryFee: updatedFullDeliveryFee,
+        paidDeliveryFee: isCashOrder ? 0 : updatedFullDeliveryFee,
+        riderCashFare: isCashOrder ? updatedFullDeliveryFee : (order.riderCashFare ?? 0),
+        boltPaymentMethod: isCashOrder ? 'cash' : 'business',
         boltRequestedVehicleMode: resolvedVehicleMode,
         boltQuotedRawAmount: resolvedQuotedRaw,
         total: newTotal,
@@ -13956,7 +14010,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
         0
       );
       const newDeliveryFee = Math.max(0, paidDeliveryBaseline + appliedExtraDeliveryFee);
-      const newTotal = newSubtotal + newDeliveryFee + (Number(order.conciergeFee) || 0);
+      const newTotal = isCashOrder
+        ? newSubtotal + (Number(order.conciergeFee) || 0)
+        : newSubtotal + newDeliveryFee + (Number(order.conciergeFee) || 0);
 
       // Internal accounting split: Bolt's base extra leg fee vs GETIT's hidden delivery margin (never shown to customer)
       const boltExtraBaseFee = Number(selectedAlternative.boltExtraBaseFee || appliedExtraDeliveryFee);
@@ -13985,7 +14041,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
         itemsCount: updatedItems.reduce((sum, i) => sum + (Number(i.qty) || 1), 0),
         subtotal: newSubtotal,
         deliveryFee: newDeliveryFee,
-        paidDeliveryFee: newDeliveryFee,
+        paidDeliveryFee: isCashOrder ? 0 : newDeliveryFee,
+        riderCashFare: isCashOrder ? newDeliveryFee : (order.riderCashFare ?? 0),
+        boltPaymentMethod: isCashOrder ? 'cash' : 'business',
         boltRequestedVehicleMode: resolvedVehicleMode,
         boltQuotedRawAmount: resolvedQuotedRaw,
         boltExtraBaseFee: (Number(order.boltExtraBaseFee) || 0) + boltExtraBaseFee,
@@ -14063,6 +14121,8 @@ Support: help@getit.ng | Abuja, Nigeria`;
       subtotal: updatedOrderObj.subtotal,
       deliveryFee: updatedOrderObj.deliveryFee,
       paidDeliveryFee: updatedOrderObj.paidDeliveryFee,
+      riderCashFare: updatedOrderObj.riderCashFare,
+      boltPaymentMethod: updatedOrderObj.boltPaymentMethod,
       boltRequestedVehicleMode: updatedOrderObj.boltRequestedVehicleMode,
       total: updatedOrderObj.total,
       stops: updatedOrderObj.stops,
@@ -14080,9 +14140,12 @@ Support: help@getit.ng | Abuja, Nigeria`;
       outOfStockProposal: updatedOrderObj.outOfStockProposal,
     }).catch((err) => console.log('Supabase switch store error:', err?.message));
 
+    const cashNote = isCashOrder
+      ? `\n\n💵 Updated Bolt cash fare (paid to rider on arrival): ${formatNaira(updatedOrderObj.riderCashFare ?? updatedOrderObj.deliveryFee)}.`
+      : '';
     const confirmationMsg = isFullTransfer
-      ? `Your entire order was moved to ${targetStore.name} who has all items in stock!${netDiff < 0 ? ` ₦${Math.abs(netDiff).toLocaleString()} savings refunded to your wallet.` : ''}`
-      : `${proposal.originalItemName} will now be picked up from ${targetStore.name} as a multi-store delivery.${netDiff < 0 ? ` ₦${Math.abs(netDiff).toLocaleString()} savings refunded to your wallet.` : ''}`;
+      ? `Your entire order was moved to ${targetStore.name} who has all items in stock!${netDiff < 0 ? ` ₦${Math.abs(netDiff).toLocaleString()} item savings refunded to your wallet.` : ''}${cashNote}`
+      : `${proposal.originalItemName} will now be picked up from ${targetStore.name} as a multi-store delivery.${netDiff < 0 ? ` ₦${Math.abs(netDiff).toLocaleString()} item savings refunded to your wallet.` : ''}${cashNote}`;
 
     Alert.alert('Store Updated Successfully 🎉', confirmationMsg);
   };
@@ -22637,7 +22700,15 @@ Support: help@getit.ng | Abuja, Nigeria`;
                       {/* Order Footer Row */}
                       <View style={styles.orderFooterRow}>
                         <View style={{ flex: 1, marginRight: 8 }}>
-                          <Text style={styles.orderTotalText} numberOfLines={1}>Total: {formatNaira(ord.total)}</Text>
+                          <Text style={styles.orderTotalText} numberOfLines={1}>
+                            {ord.boltPaymentMethod !== 'business' ? 'Paid Online: ' : 'Total: '}
+                            {formatNaira(ord.total)}
+                          </Text>
+                          {ord.boltPaymentMethod !== 'business' && Number(ord.riderCashFare ?? ord.deliveryFee) > 0 && ord.status !== 'Cancelled' && (
+                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#B45309', marginTop: 2 }} numberOfLines={1}>
+                              💵 Pay Bolt Rider Cash: {formatNaira(ord.riderCashFare ?? ord.deliveryFee)}
+                            </Text>
+                          )}
                           <Text style={styles.orderEtaText} numberOfLines={1}>
                             {ord.status === 'Cancelled' ? 'Status: Cancelled' : `Est. Arrival: ${ord.eta || '15-25 min'}`}
                           </Text>
@@ -23912,46 +23983,54 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     <Text style={styles.billVal}>{formatNaira(cartSubtotal)}</Text>
                   </View>
                   <View style={styles.billRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                      <Text style={styles.billLabel}>
-                        {hasLiveBoltPrice
-                          ? selectedBoltCheckoutVehicle === 'parcelCar'
-                            ? 'Live Bolt Send (Parcel Car)'
-                            : selectedBoltCheckoutVehicle === 'passengerCar'
-                              ? 'Live Bolt Car (Parcel Only)'
-                              : 'Live Bolt Motorbike Delivery'
-                          : 'Base Courier Delivery'}
-                      </Text>
-                      {isFetchingBoltQuote && selectedDeliveryTier === 'bolt' && (
-                        <ActivityIndicator size="small" color={COLORS.emeraldPrimary} />
-                      )}
-                    </View>
-                    <Text style={styles.billVal}>
-                      {isFetchingBoltQuote && selectedDeliveryTier === 'bolt' && !hasLiveBoltPrice
-                        ? 'Estimating...'
-                        : formatNaira(baseCourierFee)}
-                    </Text>
-                  </View>
-                  {multiStopCount > 0 && (
-                    <View style={styles.billRow}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <Text style={styles.billLabel}>
-                          Multi-Store Stops ({multiStopCount} extra pickup{multiStopCount > 1 ? 's' : ''})
-                        </Text>
-                      </View>
-                      <Text style={[styles.billVal, { color: COLORS.emeraldPrimary, fontWeight: '800' }]}>
-                        {hasLiveBoltPrice ? 'Included in Bolt Fare ✓' : `+${formatNaira(multiStopSurcharge)}`}
-                      </Text>
-                    </View>
-                  )}
-                  <View style={styles.billRow}>
-                    <Text style={styles.billLabel}>Concierge & Packaging</Text>
+                    <Text style={styles.billLabel}>Service, Packaging &amp; Dispatch</Text>
                     <Text style={styles.billVal}>{formatNaira(conciergeFee)}</Text>
                   </View>
                   <View style={styles.billDivider} />
                   <View style={styles.billRow}>
-                    <Text style={styles.billTotalLabel}>Grand Total</Text>
+                    <Text style={styles.billTotalLabel}>Total to Pay Online</Text>
                     <Text style={styles.billTotalVal}>{formatNaira(cartTotal)}</Text>
+                  </View>
+
+                  {/* Separate Bolt Rider Cash-on-Arrival Box */}
+                  <View
+                    style={{
+                      marginTop: 12,
+                      padding: 12,
+                      borderRadius: 12,
+                      backgroundColor: '#FFFBEB',
+                      borderWidth: 1.5,
+                      borderColor: '#F59E0B',
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#92400E', flexShrink: 1 }}>
+                          💵{' '}
+                          {hasLiveBoltPrice
+                            ? selectedBoltCheckoutVehicle === 'parcelCar'
+                              ? 'Bolt Send Parcel Car (Pay Rider)'
+                              : selectedBoltCheckoutVehicle === 'passengerCar'
+                                ? 'Bolt Car Parcel Only (Pay Rider)'
+                                : 'Bolt Delivery Fee (Pay Rider)'
+                            : 'Bolt Delivery Fee (Pay Rider)'}
+                        </Text>
+                        {isFetchingBoltQuote && (
+                          <ActivityIndicator size="small" color="#B45309" />
+                        )}
+                      </View>
+                      <Text style={{ fontSize: 15, fontWeight: '900', color: '#92400E' }}>
+                        {isFetchingBoltQuote && !hasLiveBoltPrice
+                          ? 'Estimating...'
+                          : formatNaira(riderCashFare)}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309', marginTop: 4, lineHeight: 15 }}>
+                      Paid directly to your Bolt rider in cash or transfer on arrival — NOT charged online now.
+                      {multiStopCount > 0
+                        ? ` All ${cartGroupedByStore.length} store pickup stops are included ✓`
+                        : ''}
+                    </Text>
                   </View>
                 </View>
 
@@ -24447,21 +24526,19 @@ Support: help@getit.ng | Abuja, Nigeria`;
                   </ScrollView>
                 </View>
 
-                {/* Delivery Partner Selection */}
+                {/* Delivery Partner (100% Bolt Cash-on-Arrival) */}
                 <View style={styles.deliveryTierContainer}>
-                  <Text style={styles.deliveryTierHeader}>SELECT DELIVERY PARTNER</Text>
+                  <Text style={styles.deliveryTierHeader}>BOLT DELIVERY • PAY RIDER ON ARRIVAL</Text>
                   <Text style={styles.deliveryTierSub}>
-                    Direct dispatch to your pinned GPS location
+                    Direct live Bolt dispatch to your pinned GPS — pay exact fare directly to rider on arrival
                   </Text>
 
-                  {/* Option 1: Bolt Express Motorbike (with Live Pricing & 3-Tier Fallback Selection) */}
-                  <TouchableOpacity
+                  {/* Bolt Express Motorbike (with Live Cash Pricing & 3-Tier Fallback Selection) */}
+                  <View
                     style={[
                       styles.deliveryTierOption,
-                      selectedDeliveryTier === 'bolt' && styles.deliveryTierOptionActive,
+                      styles.deliveryTierOptionActive,
                     ]}
-                    onPress={() => setSelectedDeliveryTier('bolt')}
-                    activeOpacity={0.8}
                   >
                     <View style={styles.deliveryTierTopRow}>
                       <View style={{ flexDirection: 'row', alignItems: 'flex-start', flex: 1, flexShrink: 1, marginRight: 8 }}>
@@ -24481,16 +24558,16 @@ Support: help@getit.ng | Abuja, Nigeria`;
                             </Text>
                             <View style={styles.boltFastestBadge}>
                               <Text style={styles.boltFastestText}>
-                                {hasLiveBoltPrice ? 'LIVE FARE' : 'FASTEST'}
+                                {hasLiveBoltPrice ? '💵 CASH LIVE' : '💵 PAY RIDER'}
                               </Text>
                             </View>
                           </View>
                           <Text style={styles.deliveryTierTime}>
                             {isFetchingBoltQuote && !boltCardDisplayTier
-                              ? 'Fetching real-time Abuja Bolt fare...'
+                              ? 'Fetching real-time Abuja Bolt cash fare...'
                               : boltCardDisplayTier?.etaMinutes
-                                ? `~${boltCardDisplayTier.etaMinutes} mins pickup • Live Bolt ${boltCardDisplayTier.vehicleOptionName || 'Motorbike'}`
-                                : '15–25 mins • Powered by Bolt Delivery'}
+                                ? `~${boltCardDisplayTier.etaMinutes} mins pickup • Pay exact fare to Bolt rider`
+                                : '15–25 mins • Pay exact fare directly to Bolt rider'}
                           </Text>
                         </View>
                       </View>
@@ -24499,6 +24576,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                           {isFetchingBoltQuote && !boltCardDisplayTier
                             ? '...'
                             : formatNaira(boltCardDisplayPrice)}
+                        </Text>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#B45309', marginTop: 1 }}>
+                          Pay Rider Cash
                         </Text>
                         <TouchableOpacity
                           onPress={() => setBoltQuoteRefreshNonce((n) => n + 1)}
@@ -24512,11 +24592,11 @@ Support: help@getit.ng | Abuja, Nigeria`;
                       </View>
                     </View>
                     <Text style={styles.deliveryTierPerks}>
-                      ⚡ Real-time Bolt Abuja pricing • Live rider GPS tracking, phone call &amp; WhatsApp
+                      💵 Exact Bolt driver fare paid on arrival • Live GPS tracking, phone call &amp; WhatsApp
                     </Text>
 
                     {/* 3-Tier Live Availability Fallback Banner inside Cart when Motorbike is unavailable */}
-                    {selectedDeliveryTier === 'bolt' && liveBoltQuote?.success && !liveBoltQuote.motorbike && (
+                    {liveBoltQuote?.success && !liveBoltQuote.motorbike && (
                       <View
                         style={{
                           marginTop: 10,
@@ -24531,7 +24611,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         {liveBoltQuote.parcelCar ? (
                           <>
                             <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E', lineHeight: 16 }}>
-                              ⚠️ No Bolt Send Motorbike nearby right now. Bolt Send (Parcel Car) is available in ~{liveBoltQuote.parcelCar.etaMinutes || 10} mins for {formatNaira(liveBoltQuote.parcelCar.customerPrice)}.
+                              ⚠️ No Bolt Send Motorbike nearby right now. Bolt Send (Parcel Car) is available in ~{liveBoltQuote.parcelCar.etaMinutes || 10} mins for {formatNaira(liveBoltQuote.parcelCar.riderCashFare || liveBoltQuote.parcelCar.rawAmount)} (cash to rider).
                             </Text>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                               <TouchableOpacity
@@ -24546,7 +24626,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 }}
                               >
                                 <Text style={{ fontSize: 11, fontWeight: '800', color: selectedBoltCheckoutVehicle === 'parcelCar' ? '#FFFFFF' : COLORS.emeraldDeep }}>
-                                  {selectedBoltCheckoutVehicle === 'parcelCar' ? '✓ ' : ''}🚗 Use Bolt Send Car ({formatNaira(liveBoltQuote.parcelCar.customerPrice)})
+                                  {selectedBoltCheckoutVehicle === 'parcelCar' ? '✓ ' : ''}🚗 Use Bolt Send Car ({formatNaira(liveBoltQuote.parcelCar.riderCashFare || liveBoltQuote.parcelCar.rawAmount)} Cash)
                                 </Text>
                               </TouchableOpacity>
                               <TouchableOpacity
@@ -24569,7 +24649,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         ) : liveBoltQuote.passengerCar ? (
                           <>
                             <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E', lineHeight: 16 }}>
-                              ⚠️ No Bolt Motorbike or Parcel Car available nearby right now. A Bolt Car (Parcel Delivery Only — No Passenger) is available in ~{liveBoltQuote.passengerCar.etaMinutes || 6} mins for {formatNaira(liveBoltQuote.passengerCar.customerPrice)}.
+                              ⚠️ No Bolt Motorbike or Parcel Car available nearby right now. A Bolt Car (Parcel Delivery Only — No Passenger) is available in ~{liveBoltQuote.passengerCar.etaMinutes || 6} mins for {formatNaira(liveBoltQuote.passengerCar.riderCashFare || liveBoltQuote.passengerCar.rawAmount)} (cash to driver).
                             </Text>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                               <TouchableOpacity
@@ -24584,7 +24664,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 }}
                               >
                                 <Text style={{ fontSize: 11, fontWeight: '800', color: selectedBoltCheckoutVehicle === 'passengerCar' ? '#FFFFFF' : COLORS.emeraldDeep }}>
-                                  {selectedBoltCheckoutVehicle === 'passengerCar' ? '✓ ' : ''}🚕 Accept Bolt Car ({formatNaira(liveBoltQuote.passengerCar.customerPrice)})
+                                  {selectedBoltCheckoutVehicle === 'passengerCar' ? '✓ ' : ''}🚕 Accept Bolt Car ({formatNaira(liveBoltQuote.passengerCar.riderCashFare || liveBoltQuote.passengerCar.rawAmount)} Cash)
                                 </Text>
                               </TouchableOpacity>
                               <TouchableOpacity
@@ -24613,7 +24693,7 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     )}
 
                     {/* Allow switching back to Motorbike if user previously picked a fallback and a Motorbike is now live */}
-                    {selectedDeliveryTier === 'bolt' && liveBoltQuote?.success && liveBoltQuote.motorbike && selectedBoltCheckoutVehicle !== 'motorbike' && (
+                    {liveBoltQuote?.success && liveBoltQuote.motorbike && selectedBoltCheckoutVehicle !== 'motorbike' && (
                       <TouchableOpacity
                         onPress={() => setSelectedBoltCheckoutVehicle('motorbike')}
                         style={{
@@ -24628,37 +24708,11 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         }}
                       >
                         <Text style={{ fontSize: 11, fontWeight: '800', color: '#065F46' }}>
-                          🏍️ Switch back to Send Motorbike ({formatNaira(liveBoltQuote.motorbike.customerPrice)})
+                          🏍️ Switch back to Send Motorbike ({formatNaira(liveBoltQuote.motorbike.riderCashFare || liveBoltQuote.motorbike.rawAmount)} Cash)
                         </Text>
                       </TouchableOpacity>
                     )}
-                  </TouchableOpacity>
-
-                  {/* Option 2: GETIT Concierge Direct */}
-                  <TouchableOpacity
-                    style={[
-                      styles.deliveryTierOption,
-                      selectedDeliveryTier === 'concierge' && styles.deliveryTierOptionActive,
-                    ]}
-                    onPress={() => setSelectedDeliveryTier('concierge')}
-                    activeOpacity={0.8}
-                  >
-                    <View style={styles.deliveryTierTopRow}>
-                      <View style={{ flexDirection: 'row', alignItems: 'flex-start', flex: 1, flexShrink: 1, marginRight: 8 }}>
-                        <View style={styles.conciergeIconBadge}>
-                          <Text style={{ fontSize: 16 }}>🛵</Text>
-                        </View>
-                        <View style={{ marginLeft: 10, flex: 1, flexShrink: 1 }}>
-                          <Text style={styles.deliveryTierTitle} numberOfLines={2}>GETIT Concierge Direct</Text>
-                          <Text style={styles.deliveryTierTime}>25–35 mins • Dedicated Private Courier</Text>
-                        </View>
-                      </View>
-                      <Text style={styles.deliveryTierPrice}>{formatNaira(2500)}</Text>
-                    </View>
-                    <Text style={styles.deliveryTierPerks}>
-                      🛡️ White-glove dedicated courier for temperature-sensitive VIP items
-                    </Text>
-                  </TouchableOpacity>
+                  </View>
                 </View>
 
                 {/* Checkout Trigger */}
@@ -24721,7 +24775,10 @@ Support: help@getit.ng | Abuja, Nigeria`;
                   activeOpacity={0.8}
                 >
                   <Text style={styles.primaryActionBtnText}>
-                    Proceed to Pay • {formatNaira(cartTotal)}
+                    Pay Items &amp; Service • {formatNaira(cartTotal)}
+                  </Text>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#D1FAE5', marginTop: 2 }}>
+                    💵 + {formatNaira(riderCashFare)} cash to Bolt rider on arrival
                   </Text>
                 </TouchableOpacity>
               </>
@@ -24982,17 +25039,27 @@ Support: help@getit.ng | Abuja, Nigeria`;
               <Text style={styles.paystackTitle}>GETIT Pay Direct</Text>
               <Text style={styles.paystackAmount}>{formatNaira(cartTotal)}</Text>
               <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569', marginTop: 4, textAlign: 'center' }}>
-                Items {formatNaira(cartSubtotal)} •{' '}
-                {selectedDeliveryTier === 'bolt'
-                  ? selectedBoltCheckoutVehicle === 'parcelCar'
-                    ? 'Bolt Send Car'
-                    : selectedBoltCheckoutVehicle === 'passengerCar'
-                      ? 'Bolt Car (Parcel Only)'
-                      : 'Bolt Motorbike'
-                  : 'GETIT Concierge'}{' '}
-                {formatNaira(deliveryFee)}
-                {conciergeFee > 0 ? ` • Packaging ${formatNaira(conciergeFee)}` : ''}
+                Items {formatNaira(cartSubtotal)} • Service, Packaging &amp; Dispatch {formatNaira(conciergeFee)}
               </Text>
+              <View
+                style={{
+                  marginTop: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                  borderRadius: 10,
+                  backgroundColor: '#FFFBEB',
+                  borderWidth: 1,
+                  borderColor: '#F59E0B',
+                  width: '100%',
+                }}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#92400E', textAlign: 'center' }}>
+                  💵 Bolt Rider Cash on Arrival: {formatNaira(riderCashFare)}
+                </Text>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B45309', textAlign: 'center', marginTop: 2 }}>
+                  Paid directly to your Bolt rider — NOT charged online now
+                </Text>
+              </View>
             </View>
 
             <View style={styles.paystackBody}>
@@ -26220,6 +26287,23 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                               : '🏍️ Courier collects and confirms pickup automatically.'}
                                       </Text>
                                     </View>
+                                    {ord.boltPaymentMethod !== 'business' && Number(ord.riderCashFare ?? ord.deliveryFee) > 0 && (
+                                      <View
+                                        style={{
+                                          marginTop: 6,
+                                          paddingHorizontal: 10,
+                                          paddingVertical: 6,
+                                          borderRadius: 8,
+                                          backgroundColor: '#FFFBEB',
+                                          borderWidth: 1,
+                                          borderColor: '#F59E0B',
+                                        }}
+                                      >
+                                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E', lineHeight: 15 }}>
+                                          💵 Cash Delivery ({formatNaira(ord.riderCashFare ?? ord.deliveryFee)}): Customer pays Bolt rider on arrival — do NOT pay rider at pickup.
+                                        </Text>
+                                      </View>
+                                    )}
 
                                     {/* Merchant 1-Tap Bolt Contact / Map / Cancel / Retry Row */}
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
@@ -31736,7 +31820,14 @@ Support: help@getit.ng | Abuja, Nigeria`;
             if (!pendingBoltFallbackOrder?.boltFallbackProposal) return null;
             const fb = pendingBoltFallbackOrder.boltFallbackProposal;
             const fbId = fb.id || pendingBoltFallbackOrder.id;
-            const paidFee = Number(fb.paidDeliveryFee ?? pendingBoltFallbackOrder.deliveryFee ?? 0);
+            const isCashOrder = fb.isCashOrder !== undefined
+              ? Boolean(fb.isCashOrder)
+              : pendingBoltFallbackOrder.boltPaymentMethod !== 'business';
+            const paidFee = Number(
+              isCashOrder
+                ? (fb.paidDeliveryFee ?? pendingBoltFallbackOrder.riderCashFare ?? pendingBoltFallbackOrder.deliveryFee ?? 0)
+                : (fb.paidDeliveryFee ?? pendingBoltFallbackOrder.deliveryFee ?? 0)
+            );
             const updatedFee = Number(fb.updatedCustomerFee ?? paidFee);
             const priceDiff = Number(fb.priceDiff ?? (updatedFee - paidFee));
             const isCheaper = priceDiff < 0;
@@ -31795,37 +31886,65 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     </Text>
                   </View>
 
-                  {/* GETIT Wallet Balance Card */}
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: '#F0FDF4',
-                      borderWidth: 1.5,
-                      borderColor: '#BBF7D0',
-                      borderRadius: 14,
-                      padding: 14,
-                      marginBottom: 14,
-                    }}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                      <Text style={{ fontSize: 22, marginRight: 10 }}>💳</Text>
-                      <View>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: COLORS.emeraldDeep, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                          GETIT Wallet Balance
-                        </Text>
-                        <Text style={{ fontSize: 16, fontWeight: '800', color: '#064E3B' }}>
-                          {formatNaira(customerWalletBalance)}
+                  {/* Payment Mode Banner: Cash on Arrival vs Legacy Wallet Adjustment */}
+                  {isCashOrder ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: '#FFFBEB',
+                        borderWidth: 1.5,
+                        borderColor: '#F59E0B',
+                        borderRadius: 14,
+                        padding: 14,
+                        marginBottom: 14,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                        <Text style={{ fontSize: 22, marginRight: 10 }}>💵</Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                            Pay Bolt Driver on Arrival
+                          </Text>
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#B45309', marginTop: 2 }}>
+                            No online charge — pay exact fare directly to your Bolt driver when your order arrives.
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  ) : (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: '#F0FDF4',
+                        borderWidth: 1.5,
+                        borderColor: '#BBF7D0',
+                        borderRadius: 14,
+                        padding: 14,
+                        marginBottom: 14,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={{ fontSize: 22, marginRight: 10 }}>💳</Text>
+                        <View>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: COLORS.emeraldDeep, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                            GETIT Wallet Balance
+                          </Text>
+                          <Text style={{ fontSize: 16, fontWeight: '800', color: '#064E3B' }}>
+                            {formatNaira(customerWalletBalance)}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.emeraldDeep }}>
+                          Instant Adjustment
                         </Text>
                       </View>
                     </View>
-                    <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.emeraldDeep }}>
-                        Instant Adjustment
-                      </Text>
-                    </View>
-                  </View>
+                  )}
 
                   {/* Offered Vehicle Card */}
                   <View
@@ -31864,11 +31983,17 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     {/* Price Comparison Table */}
                     <View style={{ borderTopWidth: 1, borderTopColor: '#E2E8F0', paddingTop: 10, marginTop: 6, gap: 6 }}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                        <Text style={{ fontSize: 13, color: '#64748B', fontWeight: '600' }}>Delivery Fee Already Paid</Text>
+                        <Text style={{ fontSize: 13, color: '#64748B', fontWeight: '600' }}>
+                          {isCashOrder ? 'Original Bolt Cash Estimate' : 'Delivery Fee Already Paid'}
+                        </Text>
                         <Text style={{ fontSize: 13, color: '#334155', fontWeight: '700' }}>{formatNaira(paidFee)}</Text>
                       </View>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                        <Text style={{ fontSize: 13.5, color: '#0F172A', fontWeight: '800' }}>Updated {fb.vehicleOptionName || 'Car'} Fare</Text>
+                        <Text style={{ fontSize: 13.5, color: '#0F172A', fontWeight: '800' }}>
+                          {isCashOrder
+                            ? `Updated ${fb.vehicleOptionName || 'Car'} Cash on Arrival`
+                            : `Updated ${fb.vehicleOptionName || 'Car'} Fare`}
+                        </Text>
                         <Text style={{ fontSize: 15, color: COLORS.emeraldDeep, fontWeight: '900' }}>{formatNaira(updatedFee)}</Text>
                       </View>
                     </View>
@@ -31886,7 +32011,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         }}
                       >
                         <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#065F46', lineHeight: 18 }}>
-                          🎉 Good news! This car fare is {formatNaira(Math.abs(priceDiff))} cheaper — accepting will instantly refund {formatNaira(Math.abs(priceDiff))} to your GETIT Wallet!
+                          {isCashOrder
+                            ? `🎉 Good news! This vehicle is ${formatNaira(Math.abs(priceDiff))} cheaper — you pay ${formatNaira(updatedFee)} directly to the Bolt driver on arrival!`
+                            : `🎉 Good news! This car fare is ${formatNaira(Math.abs(priceDiff))} cheaper — accepting will instantly refund ${formatNaira(Math.abs(priceDiff))} to your GETIT Wallet!`}
                         </Text>
                       </View>
                     )}
@@ -31903,7 +32030,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         }}
                       >
                         <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#92400E', lineHeight: 18 }}>
-                          ➕ This vehicle costs {formatNaira(priceDiff)} more than what you paid. Accepting deducts {formatNaira(priceDiff)} from your GETIT Wallet.
+                          {isCashOrder
+                            ? `💵 This vehicle costs ${formatNaira(priceDiff)} more. You will pay ${formatNaira(updatedFee)} in cash/transfer to the Bolt driver on arrival (nothing deducted from your wallet).`
+                            : `➕ This vehicle costs ${formatNaira(priceDiff)} more than what you paid. Accepting deducts ${formatNaira(priceDiff)} from your GETIT Wallet.`}
                         </Text>
                       </View>
                     )}
@@ -31920,7 +32049,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                         }}
                       >
                         <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#334155', lineHeight: 18 }}>
-                          ✓ Exact same delivery price — no extra charge!
+                          {isCashOrder
+                            ? `✓ Exact same cash fare (${formatNaira(updatedFee)}) — paid directly to the Bolt driver on arrival!`
+                            : '✓ Exact same delivery price — no extra charge!'}
                         </Text>
                       </View>
                     )}
@@ -31945,11 +32076,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
                     activeOpacity={0.85}
                   >
                     <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#FFFFFF', textAlign: 'center' }}>
-                      {isCheaper
-                        ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Refund ${formatNaira(Math.abs(priceDiff))} to Wallet)`
-                        : isMoreExpensive
-                          ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Pay +${formatNaira(priceDiff)})`
-                          : `✅ Accept ${fb.vehicleOptionName || 'Car'} (No Extra Charge)`}
+                      {isCashOrder
+                        ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Pay ${formatNaira(updatedFee)} Cash on Arrival)`
+                        : isCheaper
+                          ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Refund ${formatNaira(Math.abs(priceDiff))} to Wallet)`
+                          : isMoreExpensive
+                            ? `✅ Accept ${fb.vehicleOptionName || 'Car'} (Pay +${formatNaira(priceDiff)})`
+                            : `✅ Accept ${fb.vehicleOptionName || 'Car'} (No Extra Charge)`}
                     </Text>
                   </TouchableOpacity>
 
@@ -32583,8 +32716,12 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 5, gap: 8 }}>
                                   <Text style={{ fontSize: 11, color: '#64748B', flex: 1 }}>
                                     {alt.isMultiStoreLiveBolt
-                                      ? `Live Bolt Multi-Store (${alt.multiStoreBoltTier?.vehicleOptionName || 'Motorbike'}${alt.multiStoreBoltEtaMinutes ? ` • ~${alt.multiStoreBoltEtaMinutes}m` : ''}):`
-                                      : 'Multi-Store Extended Delivery:'}
+                                      ? alt.isCashOrder
+                                        ? `💵 Bolt Cash Multi-Store (${alt.multiStoreBoltTier?.vehicleOptionName || 'Motorbike'}${alt.multiStoreBoltEtaMinutes ? ` • ~${alt.multiStoreBoltEtaMinutes}m` : ''}):`
+                                        : `Live Bolt Multi-Store (${alt.multiStoreBoltTier?.vehicleOptionName || 'Motorbike'}${alt.multiStoreBoltEtaMinutes ? ` • ~${alt.multiStoreBoltEtaMinutes}m` : ''}):`
+                                      : alt.isCashOrder
+                                        ? '💵 Est. Bolt Cash Multi-Store:'
+                                        : 'Multi-Store Extended Delivery:'}
                                   </Text>
                                   <Text
                                     style={{
@@ -32602,11 +32739,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                   >
                                     {alt.isMultiStoreBoltLoading
                                       ? 'Checking Bolt...'
-                                      : alt.multiStoreExtraDeliveryFee > 0
-                                        ? `+${formatNaira(alt.multiStoreExtraDeliveryFee)}`
-                                        : alt.multiStoreExtraDeliveryFee < 0
-                                          ? `-${formatNaira(Math.abs(alt.multiStoreExtraDeliveryFee))} (Wallet Refund)`
-                                          : '₦0 Extra Delivery'}
+                                      : alt.isCashOrder
+                                        ? `${formatNaira(alt.multiStoreTotalDeliveryFee)} cash${alt.multiStoreExtraDeliveryFee > 0 ? ` (+${formatNaira(alt.multiStoreExtraDeliveryFee)})` : alt.multiStoreExtraDeliveryFee < 0 ? ` (-${formatNaira(Math.abs(alt.multiStoreExtraDeliveryFee))})` : ''}`
+                                        : alt.multiStoreExtraDeliveryFee > 0
+                                          ? `+${formatNaira(alt.multiStoreExtraDeliveryFee)}`
+                                          : alt.multiStoreExtraDeliveryFee < 0
+                                            ? `-${formatNaira(Math.abs(alt.multiStoreExtraDeliveryFee))} (Wallet Refund)`
+                                            : '₦0 Extra Delivery'}
                                   </Text>
                                 </View>
                               )}
@@ -32615,7 +32754,9 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 8 }}>
                                   <Text style={{ fontSize: 11, color: '#059669', fontWeight: '700', flex: 1 }}>
                                     {alt.isFullOrderLiveBolt
-                                      ? `Move Entire Order (Live Bolt ${alt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'}):`
+                                      ? alt.isCashOrder
+                                        ? `💵 Move Entire Order (Bolt ${alt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'} Cash):`
+                                        : `Move Entire Order (Live Bolt ${alt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'}):`
                                       : 'Move Entire Order Here (1 Stop):'}
                                   </Text>
                                   <Text
@@ -32632,11 +32773,13 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                   >
                                     {alt.isFullOrderBoltLoading
                                       ? 'Checking Bolt...'
-                                      : alt.fullOrderExtraDeliveryFee > 0
-                                        ? `+${formatNaira(alt.fullOrderExtraDeliveryFee)}`
-                                        : alt.fullOrderExtraDeliveryFee < 0
-                                          ? `-${formatNaira(Math.abs(alt.fullOrderExtraDeliveryFee))} (Wallet Refund)`
-                                          : '₦0 Extra Delivery'}
+                                      : alt.isCashOrder
+                                        ? `${formatNaira(alt.fullOrderTotalDeliveryFee)} cash`
+                                        : alt.fullOrderExtraDeliveryFee > 0
+                                          ? `+${formatNaira(alt.fullOrderExtraDeliveryFee)}`
+                                          : alt.fullOrderExtraDeliveryFee < 0
+                                            ? `-${formatNaira(Math.abs(alt.fullOrderExtraDeliveryFee))} (Wallet Refund)`
+                                            : '₦0 Extra Delivery'}
                                   </Text>
                                 </View>
                               )}
@@ -32688,13 +32831,21 @@ Support: help@getit.ng | Abuja, Nigeria`;
                               <Text style={{ fontSize: 11, fontWeight: '600', color: '#D1FAE5', textAlign: 'center', marginTop: 3 }}>
                                 {selectedAlt.isFullOrderBoltLoading
                                   ? 'Getting real-time Bolt price for the new route...'
-                                  : `${selectedAlt.isFullOrderLiveBolt ? `Live Bolt ${selectedAlt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'}` : 'Single delivery'}${selectedAlt.fullOrderExtraDeliveryFee > 0 ? ` (+${formatNaira(selectedAlt.fullOrderExtraDeliveryFee)} delivery)` : selectedAlt.fullOrderExtraDeliveryFee < 0 ? ` (-${formatNaira(Math.abs(selectedAlt.fullOrderExtraDeliveryFee))} delivery savings)` : ''} • ${
-                                      selectedAlt.fullOrderNetDiff > 0
-                                        ? `Total Top-Up +${formatNaira(selectedAlt.fullOrderNetDiff)}`
-                                        : selectedAlt.fullOrderNetDiff < 0
-                                          ? `Refund ${formatNaira(Math.abs(selectedAlt.fullOrderNetDiff))} to Wallet`
-                                          : 'No Extra Charge'
-                                    }`}
+                                  : selectedAlt.isCashOrder
+                                    ? `💵 Bolt Cash to Rider: ${formatNaira(selectedAlt.fullOrderTotalDeliveryFee)} • ${
+                                        selectedAlt.fullOrderNetDiff > 0
+                                          ? `Item Top-Up +${formatNaira(selectedAlt.fullOrderNetDiff)}`
+                                          : selectedAlt.fullOrderNetDiff < 0
+                                            ? `Refund ${formatNaira(Math.abs(selectedAlt.fullOrderNetDiff))} to Wallet`
+                                            : '₦0 Wallet Charge'
+                                      }`
+                                    : `${selectedAlt.isFullOrderLiveBolt ? `Live Bolt ${selectedAlt.fullOrderBoltTier?.vehicleOptionName || 'Motorbike'}` : 'Single delivery'}${selectedAlt.fullOrderExtraDeliveryFee > 0 ? ` (+${formatNaira(selectedAlt.fullOrderExtraDeliveryFee)} delivery)` : selectedAlt.fullOrderExtraDeliveryFee < 0 ? ` (-${formatNaira(Math.abs(selectedAlt.fullOrderExtraDeliveryFee))} delivery savings)` : ''} • ${
+                                        selectedAlt.fullOrderNetDiff > 0
+                                          ? `Total Top-Up +${formatNaira(selectedAlt.fullOrderNetDiff)}`
+                                          : selectedAlt.fullOrderNetDiff < 0
+                                            ? `Refund ${formatNaira(Math.abs(selectedAlt.fullOrderNetDiff))} to Wallet`
+                                            : 'No Extra Charge'
+                                      }`}
                               </Text>
                             </TouchableOpacity>
                           )}
@@ -32740,6 +32891,16 @@ Support: help@getit.ng | Abuja, Nigeria`;
                                 {selectedAlt.isMultiStoreBoltLoading
                                   ? 'Calculating exact live Bolt 2-stop fare before you confirm...'
                                   : (() => {
+                                      if (selectedAlt.isCashOrder) {
+                                        const cashText = `💵 Bolt Cash to Rider: ${formatNaira(selectedAlt.multiStoreTotalDeliveryFee)}`;
+                                        const itemNetText =
+                                          selectedAlt.multiStoreNetDiff > 0
+                                            ? `Item Top-Up +${formatNaira(selectedAlt.multiStoreNetDiff)}`
+                                            : selectedAlt.multiStoreNetDiff < 0
+                                              ? `Refund ${formatNaira(Math.abs(selectedAlt.multiStoreNetDiff))} to Wallet`
+                                              : '₦0 Wallet Charge';
+                                        return `${cashText} • ${itemNetText}`;
+                                      }
                                       const delivText =
                                         selectedAlt.multiStoreExtraDeliveryFee > 0
                                           ? `${selectedAlt.isMultiStoreLiveBolt ? 'Live Bolt' : 'Extended'} Delivery +${formatNaira(selectedAlt.multiStoreExtraDeliveryFee)}`
@@ -34188,8 +34349,14 @@ Support: help@getit.ng | Abuja, Nigeria`;
 
                     {/* Financial Summary Breakdown */}
                     {(() => {
+                      const isCashOrder = ord.boltPaymentMethod !== 'business';
+                      const cashRiderFareVal = Number(ord.riderCashFare ?? deliveryFee ?? 0);
                       const conciergeFeeVal = Number(
-                        ord.conciergeFee ?? ord.concierge_fee ?? Math.max(0, total - subtotal - deliveryFee)
+                        ord.conciergeFee ??
+                          ord.concierge_fee ??
+                          (isCashOrder
+                            ? Math.max(0, total - subtotal)
+                            : Math.max(0, total - subtotal - deliveryFee))
                       );
                       return (
                         <View style={styles.receiptFinanceBlock}>
@@ -34199,32 +34366,66 @@ Support: help@getit.ng | Abuja, Nigeria`;
                           </View>
                           {conciergeFeeVal > 0 && (
                             <View style={styles.receiptFinanceRow}>
-                              <Text style={styles.receiptFinanceLabel}>Concierge & Packaging (5%)</Text>
+                              <Text style={styles.receiptFinanceLabel}>Service, Packaging &amp; Dispatch</Text>
                               <Text style={styles.receiptFinanceVal}>{formatNaira(conciergeFeeVal)}</Text>
                             </View>
                           )}
+                          {!isCashOrder && (
+                            <View style={styles.receiptFinanceRow}>
+                              <Text style={styles.receiptFinanceLabel}>Delivery &amp; Dispatch</Text>
+                              <Text style={styles.receiptFinanceVal}>
+                                {deliveryFee > 0 ? formatNaira(deliveryFee) : '₦0.00 (Free)'}
+                              </Text>
+                            </View>
+                          )}
                           <View style={styles.receiptFinanceRow}>
-                            <Text style={styles.receiptFinanceLabel}>Delivery & Dispatch</Text>
-                            <Text style={styles.receiptFinanceVal}>
-                              {deliveryFee > 0 ? formatNaira(deliveryFee) : '₦0.00 (Free)'}
-                            </Text>
-                          </View>
-                          <View style={styles.receiptFinanceRow}>
-                            <Text style={styles.receiptFinanceLabel}>Service & VAT (7.5%)</Text>
+                            <Text style={styles.receiptFinanceLabel}>Service &amp; VAT (7.5%)</Text>
                             <Text style={[styles.receiptFinanceVal, { color: '#059669' }]}>₦0.00 (Waived)</Text>
                           </View>
 
                           {/* Double Underline */}
                           <View style={styles.receiptTotalDivider} />
 
-                          {/* Grand Total */}
+                          {/* Grand Total Paid Online */}
                           <View style={styles.receiptGrandTotalRow}>
                             <View>
-                              <Text style={styles.receiptGrandTotalLabel}>TOTAL PAID</Text>
+                              <Text style={styles.receiptGrandTotalLabel}>
+                                {isCashOrder ? 'TOTAL PAID ONLINE' : 'TOTAL PAID'}
+                              </Text>
                               <Text style={styles.receiptPaymentMethod}>Paystack Instant Settlement</Text>
                             </View>
                             <Text style={styles.receiptGrandTotalVal}>{formatNaira(total)}</Text>
                           </View>
+
+                          {/* Separate Bolt Rider Cash-on-Arrival Block */}
+                          {isCashOrder && cashRiderFareVal > 0 && (
+                            <View
+                              style={{
+                                marginTop: 10,
+                                padding: 10,
+                                borderRadius: 10,
+                                backgroundColor: '#FFFBEB',
+                                borderWidth: 1,
+                                borderColor: '#F59E0B',
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                              }}
+                            >
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '900', color: '#92400E' }}>
+                                  💵 BOLT DELIVERY FEE (PAY RIDER)
+                                </Text>
+                                <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#B45309', marginTop: 2 }}>
+                                  Paid directly to Bolt rider on arrival (cash/transfer)
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 14, fontWeight: '900', color: '#92400E' }}>
+                                {formatNaira(cashRiderFareVal)}
+                              </Text>
+                            </View>
+                          )}
                         </View>
                       );
                     })()}

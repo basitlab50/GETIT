@@ -222,7 +222,11 @@ export async function createDatabaseOrder(order) {
     roadPointIndex: Number(order.roadPointIndex) || 0,
     legStartedAt: order.status === 'On the Way' ? (Number(order.legStartedAt) || Date.now()) : (Number(order.legStartedAt) || 0),
     journeyAlert: order.journeyAlert || null,
-    paidDeliveryFee: order.paidDeliveryFee !== undefined ? Number(order.paidDeliveryFee) : (Number(order.deliveryFee) || 1200),
+    paidDeliveryFee: order.paidDeliveryFee !== undefined ? Number(order.paidDeliveryFee) : 0,
+    boltPaymentMethod: order.boltPaymentMethod || 'cash',
+    riderCashFare: order.riderCashFare !== undefined ? Number(order.riderCashFare) : (Number(order.deliveryFee) || 0),
+    boltDispatchFee: order.boltDispatchFee !== undefined ? Number(order.boltDispatchFee) : 0,
+    conciergeFee: order.conciergeFee !== undefined ? Number(order.conciergeFee) : 0,
     boltRequestedVehicleMode: order.boltRequestedVehicleMode || 'motorbike_only',
     boltFallbackProposal: order.boltFallbackProposal || null,
     provider: order.boltProvider || baseRider.provider || null,
@@ -368,6 +372,22 @@ export async function updateDatabaseOrderStatus(orderId, updates) {
         updates.paidDeliveryFee !== undefined
           ? Number(updates.paidDeliveryFee)
           : (existingRider.paidDeliveryFee ?? null),
+      boltPaymentMethod:
+        updates.boltPaymentMethod !== undefined
+          ? updates.boltPaymentMethod
+          : (existingRider.boltPaymentMethod || 'cash'),
+      riderCashFare:
+        updates.riderCashFare !== undefined
+          ? Number(updates.riderCashFare)
+          : (existingRider.riderCashFare ?? null),
+      boltDispatchFee:
+        updates.boltDispatchFee !== undefined
+          ? Number(updates.boltDispatchFee)
+          : (existingRider.boltDispatchFee ?? null),
+      conciergeFee:
+        updates.conciergeFee !== undefined
+          ? Number(updates.conciergeFee)
+          : (existingRider.conciergeFee ?? null),
       boltRequestedVehicleMode:
         updates.boltRequestedVehicleMode !== undefined
           ? updates.boltRequestedVehicleMode
@@ -660,8 +680,11 @@ export async function getDatabaseOrders() {
         total: Number(item.total) || 0,
         vendorPayout: Number(item.vendor_payout) || Math.round((Number(item.total) || 0) * 0.9),
         deliveryPartner: item.delivery_partner || 'bolt',
-        deliveryFee: Number(item.delivery_fee) || 1200,
-        paidDeliveryFee: riderMeta.paidDeliveryFee !== undefined && riderMeta.paidDeliveryFee !== null ? Number(riderMeta.paidDeliveryFee) : (Number(item.delivery_fee) || 1200),
+        deliveryFee: Number(item.delivery_fee) || 0,
+        paidDeliveryFee: riderMeta.paidDeliveryFee !== undefined && riderMeta.paidDeliveryFee !== null ? Number(riderMeta.paidDeliveryFee) : 0,
+        boltPaymentMethod: riderMeta.boltPaymentMethod || 'cash',
+        riderCashFare: riderMeta.riderCashFare !== undefined && riderMeta.riderCashFare !== null ? Number(riderMeta.riderCashFare) : (Number(item.delivery_fee) || 0),
+        boltDispatchFee: riderMeta.boltDispatchFee !== undefined && riderMeta.boltDispatchFee !== null ? Number(riderMeta.boltDispatchFee) : 0,
         boltRequestedVehicleMode: riderMeta.boltRequestedVehicleMode || 'motorbike_only',
         boltFallbackProposal: riderMeta.boltFallbackProposal || null,
         boltRideId: riderMeta.rideId || null,
@@ -669,7 +692,7 @@ export async function getDatabaseOrders() {
         boltIsSandbox: Boolean(riderMeta.isSandbox),
         boltTrackingUrl: riderMeta.trackingUrl || null,
         boltError: riderMeta.boltError || riderMeta.error || null,
-        conciergeFee: Number(item.concierge_fee) || 0,
+        conciergeFee: Number(item.concierge_fee) || Number(riderMeta.conciergeFee) || 0,
         boltStatus: item.bolt_status || 'PENDING_STORE_READY',
         boltTrackingCode: riderMeta.trackingCode || item.bolt_tracking_code || `BOLT-ABJ-${item.id ? String(item.id).replace(/\D/g, '').slice(-5) : '89412'}`,
         boltRider: (riderMeta.provider === 'bolt-api' || riderMeta.provider === 'bolt-api-error' || riderMeta.provider === 'bolt-fallback-needed')

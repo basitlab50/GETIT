@@ -402,6 +402,11 @@ export default async function handler(req, res) {
         });
       }
 
+      const requestedPaymentMethods =
+        Array.isArray(payload.paymentMethods) && payload.paymentMethods.length > 0
+          ? payload.paymentMethods
+          : ['cash'];
+
       const boltRes = await fetch(endpoints.estimationUrl, {
         method: 'POST',
         headers: {
@@ -410,7 +415,7 @@ export default async function handler(req, res) {
         },
         body: JSON.stringify({
           stops: effectiveStops,
-          payment_methods: payload.paymentMethods || ['business'],
+          payment_methods: requestedPaymentMethods,
         }),
       });
       const data = await boltRes.json().catch(() => ({}));
@@ -457,6 +462,7 @@ export default async function handler(req, res) {
         return res.status(200).json({
           success: true,
           deliveryMode: 'quote_all',
+          paymentMethod: requestedPaymentMethods[0] || 'cash',
           tierOptions,
           recommendedTier,
           fallbackOffer,
@@ -510,6 +516,7 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         success: true,
+        paymentMethod: requestedPaymentMethods[0] || 'cash',
         fareId: selected.fareId,
         etaSeconds: selected.etaSeconds,
         price: selected.price,
