@@ -12,7 +12,7 @@ const INVESTOR_FAQS = [
   },
   {
     q: 'Who are the original investors?',
-    a: 'GETIT was initially backed by two early-stage investors: Fatimah Kassim, who invested US$30,000 at the original idea stage in exchange for 15% equity under the original ownership arrangement (and holds a separate contractual role supporting marketing activities), and Hassana Ameley Sampah, who invested a further US$50,000 to support ongoing platform development and completion in exchange for 10% equity.',
+    a: 'GETIT was initially backed by two early-stage investors: Dr. Joeseph Asamoah, who invested US$30,000 at the original idea stage in exchange for 15% equity under the original ownership arrangement (and holds a separate contractual role supporting marketing activities), and Mr Jeremiah Dogbe, who invested a further US$50,000 to support ongoing platform development and completion in exchange for 10% equity.',
   },
   {
     q: 'What is the proposed valuation?',

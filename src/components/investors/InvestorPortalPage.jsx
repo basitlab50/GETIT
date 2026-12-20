@@ -458,7 +458,7 @@ export default function InvestorPortalPage({ onNavigateHome }) {
               </div>
               <h3>The Original Idea and First Investor</h3>
               <p>
-                <strong>Fatimah Kassim</strong> was the first investor to believe in GETIT when the project was still only an idea, before a functioning technology platform existed.
+                <strong>Dr. Joeseph Asamoah</strong> was the first investor to believe in GETIT when the project was still only an idea, before a functioning technology platform existed.
               </p>
               <p>
                 She invested <strong>US$30,000</strong> at the earliest stage, taking significant early-stage risk to support bringing the concept to life. In recognition of this early investment and her commitment, she received <strong>15% equity in GETIT</strong> under the original ownership arrangement.
@@ -490,7 +490,7 @@ export default function InvestorPortalPage({ onNavigateHome }) {
                 As engineering and platform architecture progressed, GETIT required additional financial resources to continue building and move steadily towards completion.
               </p>
               <p>
-                <strong>Hassana Ameley Sampah</strong> subsequently invested <strong>US$50,000</strong> to support ongoing technical development, software infrastructure, APIs, plugins, personnel, and operational requirements. In recognition of her investment, she received <strong>10% equity in GETIT</strong>.
+                <strong>Mr Jeremiah Dogbe</strong> subsequently invested <strong>US$50,000</strong> to support ongoing technical development, software infrastructure, APIs, plugins, personnel, and operational requirements. In recognition of her investment, she received <strong>10% equity in GETIT</strong>.
               </p>
               <div
                 style={{
@@ -691,7 +691,7 @@ export default function InvestorPortalPage({ onNavigateHome }) {
             shareholders={EXISTING_SHAREHOLDERS}
             centerLabel="Current Total"
             centerValue="100%"
-            highlightNote="Current proposed ownership: Founder (75%), Fatimah Kassim (15%), and Hassana Ameley Sampah (10%)."
+            highlightNote="Current proposed ownership: Founder (75%), Dr. Joeseph Asamoah (15%), and Mr Jeremiah Dogbe (10%)."
           />
         </div>
       </section>
@@ -858,7 +858,7 @@ export default function InvestorPortalPage({ onNavigateHome }) {
             shareholders={POST_SALE_SHAREHOLDERS}
             centerLabel="Post-Sale Total"
             centerValue="100%"
-            highlightNote="Proposed post-sale outcome: Founder (65%), Fatimah Kassim (15%), Hassana Ameley Sampah (10%), and New Investors (10%)."
+            highlightNote="Proposed post-sale outcome: Founder (65%), Dr. Joeseph Asamoah (15%), Mr Jeremiah Dogbe (10%), and New Investors (10%)."
           />
         </div>
       </section>
