@@ -8,6 +8,9 @@ import RegisteredDirectoryView from './RegisteredDirectoryView';
 import ManagerDetailsModal from './ManagerDetailsModal';
 import FieldAgentPortalView from './FieldAgentPortalView';
 import AdminAiFileAssistant from './AdminAiFileAssistant';
+import AdminInvestorEnquiriesView from './AdminInvestorEnquiriesView';
+import { fetchInvestorEnquiries } from '../../services/investorService';
+import { navigateToPath } from '../../utils/navigation';
 import {
   extractStateCode,
   generatePartnerCode,
@@ -273,6 +276,8 @@ const MODULE_ICON_MAP = {
   ongoing_orders: Clock,
   completed_orders: CheckCircle2,
   staff_enrollment: FileCheck,
+  investors_portal: TrendingUp,
+  investor_enquiries: Landmark,
 };
 
 // 100% Real Database Ground Truth — Zero Fake Placeholders (Empty until appointed)
@@ -530,6 +535,7 @@ export default function AdminDashboard() {
   const [appActivityLogs, setAppActivityLogs] = useState([]);
   const [isLoadingRegisteredDirectory, setIsLoadingRegisteredDirectory] = useState(false);
   const [selectedManagerDetailsId, setSelectedManagerDetailsId] = useState(null);
+  const [investorEnquiriesNewCount, setInvestorEnquiriesNewCount] = useState(0);
 
   const refreshRegisteredDirectory = async () => {
     setIsLoadingRegisteredDirectory(true);
@@ -789,6 +795,29 @@ export default function AdminDashboard() {
     [staffAccounts, activeStaffId]
   );
 
+  // Strict Executive Authorisation Guard for Investor Portal & Investor Enquiries
+  const isAuthorisedInvestorAdmin = Boolean(
+    activeStaff &&
+      (activeStaff.roleTier === 'CEO' ||
+        activeStaff.roleTier === 'SUPER_ADMIN' ||
+        String(activeStaff.staffId || '').toUpperCase() === 'GET-001')
+  );
+
+  useEffect(() => {
+    if (!isStaffAuthenticated || !isAuthorisedInvestorAdmin) return;
+    let active = true;
+    fetchInvestorEnquiries()
+      .then((res) => {
+        if (!active) return;
+        const unread = (res.enquiries || []).filter((e) => !e.status || e.status === 'NEW').length;
+        setInvestorEnquiriesNewCount(unread);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isStaffAuthenticated, isAuthorisedInvestorAdmin]);
+
   // Enforce active-session lockout if the signed-in non-CEO account is restricted or archived
   useEffect(() => {
     if (!isStaffAuthenticated) return;
@@ -825,6 +854,7 @@ export default function AdminDashboard() {
     'registered_shoppers',
     'registered_merchants',
     'ai_file_hub',
+    'investor_enquiries',
     'finance_dashboard',
     'business_rules',
     'reports_analytics',
@@ -6059,6 +6089,29 @@ export default function AdminDashboard() {
         { id: 'ai_file_hub', title: '✨ AI Assistant & File Hub', shortTitle: 'AI & File Hub' },
       ],
     },
+    ...(isAuthorisedInvestorAdmin
+      ? [
+          {
+            title: 'INVESTOR RELATIONS',
+            items: [
+              {
+                id: 'investors_portal',
+                title: 'INVESTORS',
+                shortTitle: 'INVESTORS',
+                externalRoute: '/investors',
+                highlightGold: true,
+              },
+              {
+                id: 'investor_enquiries',
+                title: 'Investor Enquiries',
+                shortTitle: 'Investor Enquiries',
+                badge: investorEnquiriesNewCount,
+                badgeColor: '#C8A24A',
+              },
+            ],
+          },
+        ]
+      : []),
     {
       title: 'ORDER FULFILMENT & ESCROW',
       items: [
@@ -6142,6 +6195,8 @@ export default function AdminDashboard() {
       ? { id: 'registered_merchants', title: 'Registered Merchants & Stores Directory', subtitle: 'All signed-up merchants and partner stores with sign-up timestamps, last login, order volume, sales, and GETIT commissions', icon: '🏪' }
       : activeDashboardId === 'ai_file_hub'
       ? { id: 'ai_file_hub', title: 'GETIT AI Command & File Hub', subtitle: 'Upload images and files via "+", auto-sort documents, inspect file info, and run bulk AI upload commands', icon: '✨' }
+      : activeDashboardId === 'investor_enquiries'
+      ? { id: 'investor_enquiries', title: 'Investor Relations & Enquiries Console', subtitle: 'Review submitted prospective investor enquiries from /investors and manage confidential due-diligence status', icon: '💼' }
       : CENTRAL_DASHBOARD_MODULES.find((m) => m.id === activeDashboardId) || CENTRAL_DASHBOARD_MODULES[0];
 
   const chartPoints = [
@@ -13915,12 +13970,19 @@ export default function AdminDashboard() {
                     {group.items.map((mod) => {
                       const IconComp = MODULE_ICON_MAP[mod.id] || LayoutGrid;
                       const isActive = activeDashboardId === mod.id;
-                      const showBadge =
+                      const showApprovalBadge =
                         mod.id === 'approval_workflows' && pendingApprovalsCount > 0;
+                      const showInvestorBadge =
+                        mod.id === 'investor_enquiries' && Number(mod.badge) > 0;
                       return (
                         <button
                           key={mod.id}
                           onClick={() => {
+                            if (mod.externalRoute) {
+                              if (isMobileScreen) setMobileSidebarOpen(false);
+                              navigateToPath(mod.externalRoute);
+                              return;
+                            }
                             setActiveDashboardId(mod.id);
                             if (isMobileScreen) setMobileSidebarOpen(false);
                           }}
@@ -13931,12 +13993,20 @@ export default function AdminDashboard() {
                             justifyContent: 'space-between',
                             padding: '9px 12px',
                             borderRadius: '10px',
-                            background: isActive ? BRAND.sidebarActivePill : 'transparent',
-                            color: isActive ? '#FFFFFF' : BRAND.sidebarTextMuted,
-                            fontWeight: isActive ? 600 : 500,
+                            background: mod.highlightGold
+                              ? 'linear-gradient(135deg, rgba(6, 78, 59, 0.55) 0%, rgba(200, 162, 74, 0.22) 100%)'
+                              : isActive
+                                ? BRAND.sidebarActivePill
+                                : 'transparent',
+                            color: mod.highlightGold
+                              ? '#F3D992'
+                              : isActive
+                                ? '#FFFFFF'
+                                : BRAND.sidebarTextMuted,
+                            fontWeight: mod.highlightGold ? 800 : isActive ? 600 : 500,
                             fontSize: '13px',
                             textAlign: 'left',
-                            border: 'none',
+                            border: mod.highlightGold ? '1px solid rgba(200, 162, 74, 0.38)' : 'none',
                             cursor: 'pointer',
                             transition: 'background 0.15s, color 0.15s',
                           }}
@@ -13944,14 +14014,17 @@ export default function AdminDashboard() {
                           <span style={{ display: 'flex', alignItems: 'center', gap: '11px', overflow: 'hidden' }}>
                             <IconComp
                               size={16}
-                              color={isActive ? BRAND.logoLeafGreen : '#6B7280'}
+                              color={mod.highlightGold ? '#F3D992' : isActive ? BRAND.logoLeafGreen : '#6B7280'}
                               style={{ flexShrink: 0 }}
                             />
-                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', letterSpacing: mod.highlightGold ? '0.06em' : undefined }}>
                               {mod.shortTitle || mod.title}
                             </span>
                           </span>
-                          {showBadge && (
+                          {mod.highlightGold && (
+                            <ExternalLink size={13} color="#F3D992" style={{ flexShrink: 0 }} />
+                          )}
+                          {showApprovalBadge && (
                             <span
                               style={{
                                 background: BRAND.logoLeafGreen,
@@ -13963,6 +14036,20 @@ export default function AdminDashboard() {
                               }}
                             >
                               {String(pendingApprovalsCount).padStart(2, '0')}
+                            </span>
+                          )}
+                          {showInvestorBadge && (
+                            <span
+                              style={{
+                                background: '#C8A24A',
+                                color: '#091E16',
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                              }}
+                            >
+                              {String(mod.badge).padStart(2, '0')}
                             </span>
                           )}
                         </button>
@@ -14391,6 +14478,33 @@ export default function AdminDashboard() {
 
           {/* Top Right Utilities: Audit Chain, Circuit Breaker, Territory & Staff */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {/* Dedicated INVESTORS Portal Entry Point (Authorised Administrators Only) */}
+            {isAuthorisedInvestorAdmin && (
+              <button
+                type="button"
+                onClick={() => navigateToPath('/investors')}
+                style={{
+                  padding: '7px 13px',
+                  borderRadius: '8px',
+                  border: '1.5px solid #C8A24A',
+                  background: 'linear-gradient(135deg, #064E3B 0%, #056B4B 100%)',
+                  color: '#FFFFFF',
+                  fontSize: '11.5px',
+                  fontWeight: 900,
+                  letterSpacing: '0.05em',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 8px rgba(6, 78, 59, 0.22)',
+                }}
+                title="Open GETIT Investor Opportunity Presentation (/investors)"
+              >
+                <TrendingUp size={13} color="#F3D992" />
+                <span>INVESTORS</span>
+                <ExternalLink size={11} color="#F3D992" />
+              </button>
+            )}
             {/* Master Credentials Vault Button (CEO & Super Admin Only) */}
             {(activeStaff.roleTier === 'CEO' || activeStaff.roleTier === 'SUPER_ADMIN') && (
               <button
@@ -22338,6 +22452,14 @@ export default function AdminDashboard() {
               recordAudit={recordAudit}
               notify={notify}
               brand={BRAND}
+            />
+          )}
+
+          {activeDashboardId === 'investor_enquiries' && isAuthorisedInvestorAdmin && (
+            <AdminInvestorEnquiriesView
+              activeStaff={activeStaff}
+              onOpenInvestorPortal={() => navigateToPath('/investors')}
+              onEnquiriesCountChange={setInvestorEnquiriesNewCount}
             />
           )}
 

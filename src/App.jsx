@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { PlatformProvider, usePlatform } from './context/PlatformContext';
 import Header from './components/common/Header';
 import CustomerApp from './components/customer/CustomerApp';
 import VendorPortal from './components/vendor/VendorPortal';
 import RiderApp from './components/rider/RiderApp';
 import AdminDashboard from './components/admin/AdminDashboard';
+import InvestorPortalPage from './components/investors/InvestorPortalPage';
+import { navigateToPath } from './utils/navigation';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 
 class PortalErrorBoundary extends React.Component {
@@ -75,6 +77,37 @@ function PlatformContent() {
 }
 
 export default function App() {
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+
+  useEffect(() => {
+    const syncPath = () => {
+      setPathname(window.location.pathname || '/');
+    };
+    const handleCustomNavigate = (e) => {
+      setPathname(e?.detail?.path || window.location.pathname || '/');
+    };
+    window.addEventListener('popstate', syncPath);
+    window.addEventListener('getit:navigate', handleCustomNavigate);
+    return () => {
+      window.removeEventListener('popstate', syncPath);
+      window.removeEventListener('getit:navigate', handleCustomNavigate);
+    };
+  }, []);
+
+  const normalizedPath = String(pathname || '/').replace(/\/+$/, '') || '/';
+  const isInvestorRoute =
+    normalizedPath === '/investors' || normalizedPath.startsWith('/investors/');
+
+  if (isInvestorRoute) {
+    return (
+      <PortalErrorBoundary>
+        <InvestorPortalPage onNavigateHome={() => navigateToPath('/')} />
+      </PortalErrorBoundary>
+    );
+  }
+
   return (
     <PortalErrorBoundary>
       <PlatformProvider>
