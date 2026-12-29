@@ -7,6 +7,7 @@ import DeletedAccountsArchiveView from './DeletedAccountsArchiveView';
 import RegisteredDirectoryView from './RegisteredDirectoryView';
 import ManagerDetailsModal from './ManagerDetailsModal';
 import FieldAgentPortalView from './FieldAgentPortalView';
+import RegionalManagerPortalView from './RegionalManagerPortalView';
 import AdminAiFileAssistant from './AdminAiFileAssistant';
 import AdminInvestorEnquiriesView from './AdminInvestorEnquiriesView';
 import { fetchInvestorEnquiries } from '../../services/investorService';
@@ -1105,6 +1106,7 @@ export default function AdminDashboard() {
   const [credentialToast, setCredentialToast] = useState('');
   const [shopAuditDecisions, setShopAuditDecisions] = useState(() => loadLocalJson('getit_shop_audits_v1', {}));
   const [managerActiveTab, setManagerActiveTab] = useState('AGENTS'); // 'AGENTS' | 'SHOPS' | 'FLOAT' | 'ORDERS'
+  const [managerPortalLayoutMode, setManagerPortalLayoutMode] = useState('MOBILE'); // 'MOBILE' | 'DESKTOP'
   const [managerShopFilter, setManagerShopFilter] = useState('ALL'); // 'ALL' | 'APPROVED' | 'FLAGGED' | 'PENDING'
   const [flagShopModalOpen, setFlagShopModalOpen] = useState(false);
   const [flaggingShop, setFlaggingShop] = useState(null);
@@ -12410,10 +12412,180 @@ export default function AdminDashboard() {
   };
 
   // =========================================================================
-  // DEDICATED PORTAL: REGIONAL MANAGER DASHBOARD (STRICTLY ISOLATED, NO SIDEBAR)
+  // DEDICATED PORTAL: REGIONAL MANAGER DASHBOARD (PHONE-FIRST + DESKTOP OPTION)
   // =========================================================================
   if (activeRoleMode === 'MANAGER') {
-    const activeMgr = regionalManagersList.find(m => m.staffId === activeEnteredManagerId) || regionalManagersList[0];
+    const targetMgrId = String(activeEnteredManagerId || activeStaff?.staffId || '').toUpperCase();
+    const matchedFromManagers = (regionalManagersList || []).find(
+      (m) => String(m.staffId || '').toUpperCase() === targetMgrId
+    );
+    const matchedFromStaff = (staffAccounts || []).find(
+      (s) =>
+        String(s.staffId || '').toUpperCase() === targetMgrId &&
+        (s.roleTier === 'REGIONAL_MANAGER' ||
+          s.roleTier === 'STATE_MANAGER' ||
+          String(s.staffId || '').toUpperCase().startsWith('MG-'))
+    );
+    const activeMgr =
+      matchedFromManagers ||
+      (matchedFromStaff
+        ? {
+            staffId: matchedFromStaff.staffId,
+            fullName: matchedFromStaff.fullName,
+            email: matchedFromStaff.email,
+            phone: matchedFromStaff.phone,
+            territoryId: matchedFromStaff.territoryId || 'NG-FCT',
+            territoryName: matchedFromStaff.territoryName || 'Regional Hub',
+            assignedDistricts: matchedFromStaff.assignedDistricts || 'Assigned Districts',
+            status: matchedFromStaff.status || 'ACTIVE',
+          }
+        : regionalManagersList[0] || null);
+
+    const isCeoSurveillance =
+      activeStaff?.roleTier === 'CEO' || activeStaff?.roleTier === 'SUPER_ADMIN';
+
+    const useMobileManagerView = isPhoneScreen || managerPortalLayoutMode === 'MOBILE';
+
+    if (useMobileManagerView) {
+      return (
+        <>
+          {!isPhoneScreen && activeMgr && (
+            <div
+              style={{
+                background: '#0F172A',
+                color: '#E2E8F0',
+                padding: '8px 16px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                fontSize: '12px',
+              }}
+            >
+              <span style={{ fontWeight: 700 }}>
+                📱 Regional Manager Mobile Portal ({activeMgr.fullName})
+              </span>
+              <button
+                type="button"
+                onClick={() => setManagerPortalLayoutMode('DESKTOP')}
+                style={{
+                  padding: '5px 12px',
+                  borderRadius: '999px',
+                  background: '#1E293B',
+                  border: '1px solid #475569',
+                  color: '#FFFFFF',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                🖥️ Switch to Desktop View
+              </button>
+            </div>
+          )}
+
+          <RegionalManagerPortalView
+            manager={activeMgr}
+            agents={regionalAgentsList}
+            stores={unifiedStores}
+            orders={liveOrders}
+            shopAuditDecisions={shopAuditDecisions}
+            isCeoSurveillance={isCeoSurveillance}
+            onRecruitAgent={(mgr) => {
+              setRecruitAgentForm({
+                fullName: '',
+                phone: '',
+                email: '',
+                nin: '',
+                managerId: mgr?.staffId || activeMgr?.staffId || 'HQ-OPS',
+                territoryId: mgr?.territoryId || activeMgr?.territoryId || 'NG-FCT',
+                assignedDistricts: mgr?.assignedDistricts || activeMgr?.assignedDistricts || '',
+                monthlyTargetStores: 25,
+                commissionPerStore: 5000,
+              });
+              setRecruitAgentModalOpen(true);
+            }}
+            onOpenAgentDossier={(ag) => {
+              setSelectedAgentDossier(ag);
+              setAgentDossierTab('PROFILE');
+            }}
+            onOpenAgentLogs={(ag) => {
+              setSelectedAgentDossier(ag);
+              setAgentDossierTab('LOGS');
+            }}
+            onEnterAgentMobile={(ag) => {
+              setActiveEnteredManagerId(activeMgr?.staffId || null);
+              setActiveAgentMobileId(ag.agentStaffId);
+              setActiveRoleMode('AGENT');
+              setActiveDashboardId('field_agent_mobile');
+            }}
+            onToggleAgentStatus={(agentStaffId) => handleToggleAgentStatus(agentStaffId)}
+            onRemoveAgent={(ag) => handleRemoveAgentToArchive(ag)}
+            onApproveShop={(st) => handleApproveShop(st)}
+            onFlagShop={(st) => {
+              setFlaggingShop(st);
+              setFlagShopModalOpen(true);
+            }}
+            onViewManagerAuditTrail={(mgr) => {
+              setAuditingStaffMember(mgr);
+              setStaffAuditModalOpen(true);
+            }}
+            onAppointManager={() => {
+              setActiveRoleMode('CEO');
+              setActiveDashboardId('state_manager');
+              setNewManagerModalOpen(true);
+            }}
+            onExitToHQ={() => {
+              setActiveRoleMode('CEO');
+              setActiveDashboardId('ceo_dashboard');
+              setActiveEnteredManagerId(null);
+            }}
+            onLogout={() => {
+              setIsStaffAuthenticated(false);
+              setActiveRoleMode('CEO');
+              setActiveEnteredManagerId(null);
+            }}
+          />
+
+          {renderStaffAuditModal()}
+          {renderFlagShopModal()}
+          {renderAgentDossierModal()}
+          {selectedManagerDetailsId && (() => {
+            const mgrObj = regionalManagersList.find((m) => String(m.staffId || '').toUpperCase() === String(selectedManagerDetailsId).toUpperCase());
+            if (!mgrObj) return null;
+            const staffRec = staffAccounts.find((s) => String(s.staffId || '').toUpperCase() === String(mgrObj.staffId || '').toUpperCase()) || null;
+            const mgrPwd = mgrObj.password || staffRec?.password || getPersonUniquePassword(mgrObj, 'MANAGER');
+            return (
+              <ManagerDetailsModal
+                manager={mgrObj}
+                staffRecord={staffRec}
+                password={mgrPwd}
+                agents={regionalAgentsList}
+                stores={unifiedStores}
+                activityLogs={auditLogs}
+                onClose={() => setSelectedManagerDetailsId(null)}
+                onEnterDashboard={(m) => {
+                  setActiveEnteredManagerId(m.staffId);
+                  setActiveRoleMode('MANAGER');
+                }}
+                onViewAuditTrail={(m) => {
+                  setAuditingStaffMember(m);
+                  setStaffAuditModalOpen(true);
+                }}
+                onSelectAgent={(ag) => {
+                  setSelectedManagerDetailsId(null);
+                  setSelectedAgentDossier(ag);
+                  setAgentDossierTab('PROFILE');
+                }}
+                onToggleRestrict={(m) => handleToggleManagerRestriction(m)}
+                onRemoveManager={(m) => handleRemoveManagerToArchive(m)}
+              />
+            );
+          })()}
+          {recruitAgentModalOpen && renderRecruitAgentModal()}
+        </>
+      );
+    }
 
     if (!activeMgr) {
       return (
@@ -12503,8 +12675,6 @@ export default function AdminDashboard() {
       : managerShopFilter === 'PENDING'
       ? pendingStores
       : territoryStores;
-
-    const isCeoSurveillance = activeStaff.roleTier === 'CEO';
 
     return (
       <div style={{ minHeight: '100vh', background: '#F8FAF9', display: 'flex', flexDirection: 'column', color: BRAND.textHeading, fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif" }}>
@@ -12619,6 +12789,24 @@ export default function AdminDashboard() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {/* Switch back to Smartphone-First Manager View */}
+            <button
+              type="button"
+              onClick={() => setManagerPortalLayoutMode('MOBILE')}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                background: 'rgba(255,255,255,0.16)',
+                border: '1px solid rgba(255,255,255,0.32)',
+                color: '#FFFFFF',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              📱 Phone App View
+            </button>
+
             {/* Manager Identity Pill */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.12)', padding: '6px 12px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.2)' }}>
               <div style={{ width: '28px', height: '28px', borderRadius: '50%', background: '#2DD4BF', color: '#042F2E', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: '12px' }}>
