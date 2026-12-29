@@ -1118,6 +1118,41 @@ export default function AdminDashboard() {
   const [agentMobileViewMode, setAgentMobileViewMode] = useState('FRAME'); // 'FRAME' | 'FULL'
   const [agentMobileTab, setAgentMobileTab] = useState('SHOPS'); // 'SHOPS' | 'ONBOARD' | 'WALLET' | 'MANAGER'
   const [activeAgentMobileId, setActiveAgentMobileId] = useState('');
+
+  // Enforce strict portal isolation on reload / hydration so Managers & Agents always land in their own phone portal
+  useEffect(() => {
+    if (!isStaffAuthenticated || !activeStaff) return;
+    const roleTier = String(activeStaff.roleTier || '').toUpperCase();
+    const idUp = String(activeStaff.staffId || '').toUpperCase();
+    const pos = String(activeStaff.position || '').toLowerCase();
+    const dept = String(activeStaff.department || '').toLowerCase();
+
+    if (roleTier === 'CEO' || roleTier === 'SUPER_ADMIN' || idUp === 'GET-001') {
+      return; // HQ executives can freely switch/inspect any portal
+    }
+    if (
+      roleTier === 'FIELD_AGENT' ||
+      idUp.startsWith('AG-') ||
+      pos.includes('field agent') ||
+      pos.includes('acquisition agent')
+    ) {
+      if (activeRoleMode !== 'AGENT') setActiveRoleMode('AGENT');
+      if (activeAgentMobileId !== activeStaff.staffId) setActiveAgentMobileId(activeStaff.staffId);
+    } else if (
+      roleTier === 'REGIONAL_MANAGER' ||
+      roleTier === 'STATE_MANAGER' ||
+      idUp.startsWith('MG-') ||
+      pos.includes('manager') ||
+      dept.includes('regional')
+    ) {
+      if (activeRoleMode !== 'MANAGER' && activeRoleMode !== 'AGENT') {
+        setActiveRoleMode('MANAGER');
+      }
+      if (!activeEnteredManagerId) setActiveEnteredManagerId(activeStaff.staffId);
+    } else if (roleTier === 'FINANCE' || dept.includes('finance') || pos.includes('finance')) {
+      if (activeRoleMode !== 'FINANCE') setActiveRoleMode('FINANCE');
+    }
+  }, [isStaffAuthenticated, activeStaff, activeRoleMode, activeEnteredManagerId, activeAgentMobileId]);
   const [mobileStoreSuccessMsg, setMobileStoreSuccessMsg] = useState(false);
   const [mobileStoreForm, setMobileStoreForm] = useState({
     storeName: '',
@@ -4992,10 +5027,12 @@ export default function AdminDashboard() {
     setIsStaffAuthenticated(false);
   };
 
-  const handleStaffSwitch = (staffId) => {
-    const target = staffAccounts.find((s) => s.staffId === staffId);
+  const handleStaffSwitch = (staffId, directTarget = null) => {
+    const target =
+      directTarget ||
+      staffAccounts.find((s) => String(s.staffId || '').toUpperCase() === String(staffId || '').toUpperCase());
     if (!target) return;
-    if (String(target.status).toLowerCase() !== 'active') {
+    if (String(target.status || 'active').toLowerCase() !== 'active') {
       alert(`Account ${target.staffId} is currently ${target.status}.`);
       return;
     }
@@ -5722,7 +5759,48 @@ export default function AdminDashboard() {
                     return;
                   }
                   setLoginErrorMsg('');
-                  handleStaffSwitch(matched.staffId);
+                  handleStaffSwitch(matched.staffId, matched);
+                  return;
+                }
+
+                // 1.5 Check Regional Managers directly (by Manager Code, Email, or Phone)
+                const matchedManager = (regionalManagersList || []).find(
+                  (m) =>
+                    String(m.staffId || '').toUpperCase() === inputTrim ||
+                    (m.email && m.email.toLowerCase() === inputTrim.toLowerCase()) ||
+                    (m.phone && m.phone.replace(/\s+/g, '') === inputTrim.replace(/\s+/g, ''))
+                );
+                if (matchedManager) {
+                  const mgrStatusUpper = String(matchedManager.status || 'ACTIVE').toUpperCase();
+                  if (mgrStatusUpper === 'DELETED') {
+                    setLoginErrorMsg(`Access denied: Regional Manager ${matchedManager.staffId} has been removed from the active system.`);
+                    return;
+                  }
+                  if (['RESTRICTED', 'SUSPENDED', 'DEACTIVATED', 'INACTIVE'].includes(mgrStatusUpper)) {
+                    setLoginErrorMsg(
+                      `Account restricted: Regional Manager ${matchedManager.staffId} is currently restricted by a GETIT Administrator and cannot log in until unrestricted.`
+                    );
+                    return;
+                  }
+                  const expectedMgrPwd = matchedManager.password || getPersonUniquePassword(matchedManager, 'MANAGER');
+                  const validMgrFallback = isLocalDevHost && (loginPasswordInput === 'manager2026' || loginPasswordInput === 'admin2026');
+                  if (loginPasswordInput !== expectedMgrPwd && !validMgrFallback) {
+                    setLoginErrorMsg(`Invalid password for Regional Manager ${matchedManager.fullName}`);
+                    return;
+                  }
+                  setLoginErrorMsg('');
+                  setActiveStaffId(matchedManager.staffId);
+                  setActiveEnteredManagerId(matchedManager.staffId);
+                  setActiveRoleMode('MANAGER');
+                  setIsStaffAuthenticated(true);
+                  recordAudit({
+                    module: 'Regional Manager Portal',
+                    actionType: 'MANAGER_MOBILE_LOGIN',
+                    targetEntity: `${matchedManager.staffId} (${matchedManager.fullName})`,
+                    previousValue: 'LOGGED_OUT',
+                    newValue: 'ONLINE_ACTIVE',
+                    reason: `Regional Manager ${matchedManager.fullName} signed into mobile territory dashboard`,
+                  });
                   return;
                 }
 
