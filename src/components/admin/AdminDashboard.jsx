@@ -8,9 +8,16 @@ import RegisteredDirectoryView from './RegisteredDirectoryView';
 import ManagerDetailsModal from './ManagerDetailsModal';
 import FieldAgentPortalView from './FieldAgentPortalView';
 import RegionalManagerPortalView from './RegionalManagerPortalView';
+import SendPartnerInviteModal from './SendPartnerInviteModal';
 import AdminAiFileAssistant from './AdminAiFileAssistant';
 import AdminInvestorEnquiriesView from './AdminInvestorEnquiriesView';
 import { fetchInvestorEnquiries } from '../../services/investorService';
+import {
+  sendStaffLoginOtp,
+  verifyStaffLoginOtp,
+  requestPasswordResetOtp,
+  confirmPasswordResetWithOtp,
+} from '../../services/partnerOnboardingService';
 import { navigateToPath } from '../../utils/navigation';
 import {
   extractStateCode,
@@ -517,9 +524,64 @@ export default function AdminDashboard() {
       return false;
     }
   });
-  const [loginStaffIdInput, setLoginStaffIdInput] = useState(() => (isLocalDevHost ? 'GET-001' : ''));
+  const [loginStaffIdInput, setLoginStaffIdInput] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const em = new URLSearchParams(window.location.search).get('email');
+      if (em) return em;
+    }
+    return isLocalDevHost ? 'GET-001' : '';
+  });
   const [loginPasswordInput, setLoginPasswordInput] = useState(() => (isLocalDevHost ? 'ceo2026' : ''));
   const [loginErrorMsg, setLoginErrorMsg] = useState('');
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('activated') === '1') {
+      return 'Account activated! Sign in with your email and password — we will send a 6-digit login OTP to verify your sign-in.';
+    }
+    return '';
+  });
+  const [authViewMode, setAuthViewMode] = useState('LOGIN'); // 'LOGIN' | 'LOGIN_OTP' | 'FORGOT_REQUEST' | 'FORGOT_RESET'
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [pendingLoginChallenge, setPendingLoginChallenge] = useState(null); // { kind, account, verifyEmailKey, maskedEmail, isFallbackRouted }
+  const [loginOtpInput, setLoginOtpInput] = useState('');
+  const [loginOtpCooldown, setLoginOtpCooldown] = useState(0);
+  const [forgotIdentifierInput, setForgotIdentifierInput] = useState('');
+  const [forgotResetChallenge, setForgotResetChallenge] = useState(null); // { staffId, verifyEmailKey, maskedEmail, identifier }
+  const [forgotOtpInput, setForgotOtpInput] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [partnerInviteModal, setPartnerInviteModal] = useState({
+    isOpen: false,
+    role: 'MANAGER',
+    lockRole: false,
+    email: '',
+    fullName: '',
+    phone: '',
+    state: 'FCT Abuja',
+    districts: '',
+    enrollmentId: null,
+    lockedManager: null,
+  });
+
+  useEffect(() => {
+    if (loginOtpCooldown <= 0) return;
+    const t = setInterval(() => setLoginOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearInterval(t);
+  }, [loginOtpCooldown]);
+
+  const openPartnerInviteModal = (opts = {}) => {
+    setPartnerInviteModal({
+      isOpen: true,
+      role: opts.role || 'MANAGER',
+      lockRole: Boolean(opts.lockRole),
+      email: opts.email || '',
+      fullName: opts.fullName || '',
+      phone: opts.phone || '',
+      state: opts.state || 'FCT Abuja',
+      districts: opts.districts || '',
+      enrollmentId: opts.enrollmentId || null,
+      lockedManager: opts.lockedManager || null,
+    });
+  };
 
   // Deleted Accounts Archive (Soft-deleted Managers, Field Agents & Staff retained for restoration)
   const [deletedAccountsArchive, setDeletedAccountsArchive] = useState(() =>
@@ -5673,12 +5735,33 @@ export default function AdminDashboard() {
               </p>
             </div>
 
+            {loginSuccessBanner && (
+              <div
+                style={{
+                  marginTop: '14px',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: 'rgba(16, 185, 129, 0.16)',
+                  border: '1px solid rgba(52, 211, 153, 0.45)',
+                  color: '#A7F3D0',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  lineHeight: 1.5,
+                }}
+              >
+                ✓ {loginSuccessBanner}
+              </div>
+            )}
+
+            {authViewMode === 'LOGIN' && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                setLoginErrorMsg('');
+                setLoginSuccessBanner('');
                 const inputTrim = loginStaffIdInput.trim().toUpperCase();
                 if (!inputTrim || !loginPasswordInput) {
-                  setLoginErrorMsg('Please enter both your Staff / Partner ID and password.');
+                  setLoginErrorMsg('Please enter both your Staff / Partner ID or Email and password.');
                   return;
                 }
 
@@ -5696,6 +5779,22 @@ export default function AdminDashboard() {
                   return;
                 }
 
+                setLoginBusy(true);
+                const startEmailOtpLogin = async (kind, accountObj) => {
+                  const otpRes = await sendStaffLoginOtp(accountObj);
+                  setPendingLoginChallenge({
+                    kind,
+                    account: accountObj,
+                    verifyEmailKey: otpRes.verifyEmailKey,
+                    maskedEmail: otpRes.maskedEmail,
+                    isFallbackRouted: otpRes.isFallbackRouted,
+                  });
+                  setLoginOtpInput('');
+                  setLoginOtpCooldown(45);
+                  setAuthViewMode('LOGIN_OTP');
+                };
+
+                try {
                 // 1. Check Staff Accounts (local + live Supabase fallback for cross-device login)
                 let matched = staffAccounts.find(
                   (s) => s.staffId.toUpperCase() === inputTrim || (s.email && s.email.toLowerCase() === inputTrim.toLowerCase())
@@ -5758,8 +5857,7 @@ export default function AdminDashboard() {
                     setLoginErrorMsg(`Invalid password for ${matched.staffId}`);
                     return;
                   }
-                  setLoginErrorMsg('');
-                  handleStaffSwitch(matched.staffId, matched);
+                  await startEmailOtpLogin('STAFF', matched);
                   return;
                 }
 
@@ -5788,25 +5886,16 @@ export default function AdminDashboard() {
                     setLoginErrorMsg(`Invalid password for Regional Manager ${matchedManager.fullName}`);
                     return;
                   }
-                  setLoginErrorMsg('');
-                  setActiveStaffId(matchedManager.staffId);
-                  setActiveEnteredManagerId(matchedManager.staffId);
-                  setActiveRoleMode('MANAGER');
-                  setIsStaffAuthenticated(true);
-                  recordAudit({
-                    module: 'Regional Manager Portal',
-                    actionType: 'MANAGER_MOBILE_LOGIN',
-                    targetEntity: `${matchedManager.staffId} (${matchedManager.fullName})`,
-                    previousValue: 'LOGGED_OUT',
-                    newValue: 'ONLINE_ACTIVE',
-                    reason: `Regional Manager ${matchedManager.fullName} signed into mobile territory dashboard`,
-                  });
+                  await startEmailOtpLogin('MANAGER', matchedManager);
                   return;
                 }
 
                 // 2. Check Regional Field Agents
                 const matchedAgent = regionalAgentsList.find(
-                  (a) => a.agentStaffId?.toUpperCase() === inputTrim || a.phone?.replace(/\s+/g, '') === inputTrim.replace(/\s+/g, '')
+                  (a) =>
+                    a.agentStaffId?.toUpperCase() === inputTrim ||
+                    (a.email && a.email.toLowerCase() === inputTrim.toLowerCase()) ||
+                    a.phone?.replace(/\s+/g, '') === inputTrim.replace(/\s+/g, '')
                 );
                 if (matchedAgent) {
                   const agentStatusUpper = String(matchedAgent.status || 'ACTIVE').toUpperCase();
@@ -5826,32 +5915,26 @@ export default function AdminDashboard() {
                     setLoginErrorMsg(`Invalid password for Field Agent ${matchedAgent.fullName}`);
                     return;
                   }
-                  setLoginErrorMsg('');
-                  setActiveRoleMode('AGENT');
-                  setActiveAgentMobileId(matchedAgent.agentStaffId);
-                  setIsStaffAuthenticated(true);
-                  recordAudit({
-                    module: 'Field Agent Mobile',
-                    actionType: 'AGENT_MOBILE_LOGIN',
-                    targetEntity: `${matchedAgent.agentStaffId} (${matchedAgent.fullName})`,
-                    previousValue: 'LOGGED_OUT',
-                    newValue: 'ONLINE_ACTIVE',
-                    reason: `Field Agent ${matchedAgent.fullName} logged into smartphone portal`,
-                  });
+                  await startEmailOtpLogin('AGENT', matchedAgent);
                   return;
                 }
 
                 setLoginErrorMsg('Account not found. Check your Staff ID / Email or contact GETIT HQ.');
+                } catch (authErr) {
+                  setLoginErrorMsg(authErr?.message || 'Unable to send login OTP right now. Please try again.');
+                } finally {
+                  setLoginBusy(false);
+                }
               }}
-              style={{ marginTop: '24px' }}
+              style={{ marginTop: '20px' }}
             >
               <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#D1D5DB', display: 'block', marginBottom: '4px' }}>
-                Staff ID, Email, or Agent / Manager Code
+                Email Address, Staff ID, or Manager / Agent Code
               </label>
               <input
                 value={loginStaffIdInput}
                 onChange={(e) => setLoginStaffIdInput(e.target.value)}
-                placeholder="e.g. GET-001, MG-ABJ-001, AG-ABJ-001"
+                placeholder="e.g. you@gmail.com, GET-001, MG-ABJ-001, AG-ABJ-001"
                 style={{
                   width: '100%',
                   padding: '12px 14px',
@@ -5866,9 +5949,31 @@ export default function AdminDashboard() {
                 }}
               />
 
-              <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#D1D5DB', display: 'block', marginBottom: '4px' }}>
-                Password
-              </label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#D1D5DB' }}>
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotIdentifierInput(loginStaffIdInput || '');
+                    setLoginErrorMsg('');
+                    setLoginSuccessBanner('');
+                    setAuthViewMode('FORGOT_REQUEST');
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#F3D992',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Forgot Password?
+                </button>
+              </div>
               <input
                 type="password"
                 value={loginPasswordInput}
@@ -5896,6 +6001,7 @@ export default function AdminDashboard() {
 
               <button
                 type="submit"
+                disabled={loginBusy}
                 style={{
                   width: '100%',
                   padding: '13px',
@@ -5905,13 +6011,427 @@ export default function AdminDashboard() {
                   fontWeight: 900,
                   fontSize: '13.5px',
                   border: 'none',
-                  cursor: 'pointer',
+                  cursor: loginBusy ? 'not-allowed' : 'pointer',
+                  opacity: loginBusy ? 0.75 : 1,
                   boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)',
                 }}
               >
-                Sign In to Authorized Portal ➔
+                {loginBusy ? 'Sending 6-Digit Email OTP...' : 'Continue with Email OTP Verification ➔'}
               </button>
+
+              <div style={{ marginTop: '14px', textAlign: 'center', fontSize: '12px', color: '#9CA3AF' }}>
+                Invited as Manager or Field Agent?{' '}
+                <button
+                  type="button"
+                  onClick={() => navigateToPath('/activate')}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#34D399',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Activate Account →
+                </button>
+              </div>
             </form>
+            )}
+
+            {/* STEP 2: MANDATORY 6-DIGIT EMAIL OTP VERIFICATION (ALL HQ, STAFF, MANAGERS & AGENTS) */}
+            {authViewMode === 'LOGIN_OTP' && pendingLoginChallenge && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setLoginErrorMsg('');
+                  setLoginBusy(true);
+                  try {
+                    await verifyStaffLoginOtp({
+                      verifyEmailKey: pendingLoginChallenge.verifyEmailKey,
+                      otpCode: loginOtpInput,
+                    });
+                    const { kind, account } = pendingLoginChallenge;
+                    setPendingLoginChallenge(null);
+                    setLoginOtpInput('');
+                    setAuthViewMode('LOGIN');
+
+                    if (kind === 'STAFF') {
+                      handleStaffSwitch(account.staffId, account);
+                    } else if (kind === 'MANAGER') {
+                      setActiveStaffId(account.staffId);
+                      setActiveEnteredManagerId(account.staffId);
+                      setActiveRoleMode('MANAGER');
+                      setIsStaffAuthenticated(true);
+                      recordAudit({
+                        module: 'Regional Manager Portal',
+                        actionType: 'MANAGER_MOBILE_LOGIN',
+                        targetEntity: `${account.staffId} (${account.fullName})`,
+                        previousValue: 'LOGGED_OUT',
+                        newValue: 'ONLINE_ACTIVE',
+                        reason: `Regional Manager ${account.fullName} signed in with 2FA Email OTP`,
+                      });
+                    } else if (kind === 'AGENT') {
+                      setActiveRoleMode('AGENT');
+                      setActiveAgentMobileId(account.agentStaffId);
+                      setIsStaffAuthenticated(true);
+                      recordAudit({
+                        module: 'Field Agent Mobile',
+                        actionType: 'AGENT_MOBILE_LOGIN',
+                        targetEntity: `${account.agentStaffId} (${account.fullName})`,
+                        previousValue: 'LOGGED_OUT',
+                        newValue: 'ONLINE_ACTIVE',
+                        reason: `Field Agent ${account.fullName} signed in with 2FA Email OTP`,
+                      });
+                    }
+                  } catch (err) {
+                    setLoginErrorMsg(err?.message || 'Invalid verification code.');
+                  } finally {
+                    setLoginBusy(false);
+                  }
+                }}
+                style={{ marginTop: '20px' }}
+              >
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(16, 185, 129, 0.14)',
+                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                    color: '#D1FAE5',
+                    fontSize: '12px',
+                    marginBottom: '14px',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  🔐 <strong>2-Step Security Active:</strong> A 6-digit login code has been sent to{' '}
+                  <strong>{pendingLoginChallenge.maskedEmail}</strong>.
+                  {pendingLoginChallenge.isFallbackRouted ? ' (Routed to verified HQ inbox)' : ''}
+                </div>
+
+                <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#D1D5DB', display: 'block', marginBottom: '6px' }}>
+                  Enter 6-Digit Email OTP
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoFocus
+                  value={loginOtpInput}
+                  onChange={(e) => setLoginOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  style={{
+                    width: '100%',
+                    padding: '14px',
+                    borderRadius: '10px',
+                    background: 'rgba(255,255,255,0.1)',
+                    border: '1.5px solid #34D399',
+                    color: '#FFFFFF',
+                    fontSize: '24px',
+                    fontWeight: 900,
+                    letterSpacing: '0.35em',
+                    textAlign: 'center',
+                    marginBottom: '12px',
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+
+                {loginErrorMsg && (
+                  <div style={{ color: '#F87171', fontSize: '12px', marginBottom: '12px', fontWeight: 600 }}>
+                    ⚠️ {loginErrorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loginBusy}
+                  style={{
+                    width: '100%',
+                    padding: '13px',
+                    borderRadius: '10px',
+                    background: BRAND.logoLeafGreen,
+                    color: '#FFFFFF',
+                    fontWeight: 900,
+                    fontSize: '13.5px',
+                    border: 'none',
+                    cursor: loginBusy ? 'not-allowed' : 'pointer',
+                    opacity: loginBusy ? 0.75 : 1,
+                  }}
+                >
+                  {loginBusy ? 'Verifying OTP...' : 'Verify OTP & Enter Portal ➔'}
+                </button>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', fontSize: '12px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthViewMode('LOGIN');
+                      setPendingLoginChallenge(null);
+                      setLoginErrorMsg('');
+                    }}
+                    style={{ background: 'none', border: 'none', color: '#9CA3AF', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    ← Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loginOtpCooldown > 0 || loginBusy}
+                    onClick={async () => {
+                      setLoginErrorMsg('');
+                      setLoginBusy(true);
+                      try {
+                        const res = await sendStaffLoginOtp(pendingLoginChallenge.account);
+                        setPendingLoginChallenge((prev) => ({ ...prev, verifyEmailKey: res.verifyEmailKey }));
+                        setLoginOtpCooldown(45);
+                      } catch (err) {
+                        setLoginErrorMsg(err?.message || 'Could not resend OTP.');
+                      } finally {
+                        setLoginBusy(false);
+                      }
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: loginOtpCooldown > 0 ? '#6B7280' : '#F3D992',
+                      fontWeight: 800,
+                      cursor: loginOtpCooldown > 0 ? 'default' : 'pointer',
+                    }}
+                  >
+                    {loginOtpCooldown > 0 ? `Resend in ${loginOtpCooldown}s` : 'Resend OTP'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* FORGOT PASSWORD STEP 1: REQUEST RESET OTP */}
+            {authViewMode === 'FORGOT_REQUEST' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setLoginErrorMsg('');
+                  setLoginBusy(true);
+                  try {
+                    const res = await requestPasswordResetOtp(forgotIdentifierInput, staffAccounts);
+                    setForgotResetChallenge({ ...res, identifier: forgotIdentifierInput });
+                    setForgotOtpInput('');
+                    setForgotNewPassword('');
+                    setForgotConfirmPassword('');
+                    setAuthViewMode('FORGOT_RESET');
+                  } catch (err) {
+                    setLoginErrorMsg(err?.message || 'Could not find an active account for password reset.');
+                  } finally {
+                    setLoginBusy(false);
+                  }
+                }}
+                style={{ marginTop: '20px' }}
+              >
+                <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#F3D992', marginBottom: '6px' }}>
+                  🔑 Reset Password via Email OTP
+                </div>
+                <p style={{ fontSize: '12px', color: '#D1D5DB', margin: '0 0 12px', lineHeight: 1.5 }}>
+                  Enter your registered Email Address or Staff / Manager / Agent ID to receive a 6-digit reset code.
+                </p>
+
+                <input
+                  value={forgotIdentifierInput}
+                  onChange={(e) => setForgotIdentifierInput(e.target.value)}
+                  placeholder="Email or ID (e.g. you@gmail.com, MG-ABJ-001)"
+                  style={{
+                    width: '100%',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#FFFFFF',
+                    fontSize: '13px',
+                    marginBottom: '12px',
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+
+                {loginErrorMsg && (
+                  <div style={{ color: '#F87171', fontSize: '12px', marginBottom: '12px', fontWeight: 600 }}>
+                    ⚠️ {loginErrorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loginBusy}
+                  style={{
+                    width: '100%',
+                    padding: '13px',
+                    borderRadius: '10px',
+                    background: '#D97706',
+                    color: '#FFFFFF',
+                    fontWeight: 900,
+                    fontSize: '13px',
+                    border: 'none',
+                    cursor: loginBusy ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {loginBusy ? 'Sending Reset OTP...' : 'Send 6-Digit Reset OTP ➔'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthViewMode('LOGIN');
+                    setLoginErrorMsg('');
+                  }}
+                  style={{ width: '100%', marginTop: '10px', background: 'none', border: 'none', color: '#9CA3AF', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  ← Back to Sign In
+                </button>
+              </form>
+            )}
+
+            {/* FORGOT PASSWORD STEP 2: VERIFY OTP & SET NEW PASSWORD */}
+            {authViewMode === 'FORGOT_RESET' && forgotResetChallenge && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setLoginErrorMsg('');
+                  if (forgotNewPassword.length < 8) {
+                    setLoginErrorMsg('New password must be at least 8 characters long.');
+                    return;
+                  }
+                  if (forgotNewPassword !== forgotConfirmPassword) {
+                    setLoginErrorMsg('Passwords do not match.');
+                    return;
+                  }
+                  setLoginBusy(true);
+                  try {
+                    const res = await confirmPasswordResetWithOtp({
+                      identifier: forgotResetChallenge.identifier,
+                      verifyEmailKey: forgotResetChallenge.verifyEmailKey,
+                      otpCode: forgotOtpInput,
+                      newPassword: forgotNewPassword,
+                      localStaffAccounts: staffAccounts,
+                    });
+                    // Sync new password into local state immediately
+                    setStaffAccounts((prev) =>
+                      prev.map((s) =>
+                        String(s.staffId || '').toUpperCase() === String(res.staffId || '').toUpperCase()
+                          ? { ...s, password: res.newPassword }
+                          : s
+                      )
+                    );
+                    setLoginStaffIdInput(res.email || res.staffId);
+                    setLoginPasswordInput('');
+                    setForgotResetChallenge(null);
+                    setAuthViewMode('LOGIN');
+                    setLoginSuccessBanner(`Password updated for ${res.staffId}! Sign in with your new password.`);
+                  } catch (err) {
+                    setLoginErrorMsg(err?.message || 'Password reset failed.');
+                  } finally {
+                    setLoginBusy(false);
+                  }
+                }}
+                style={{ marginTop: '18px' }}
+              >
+                <div style={{ fontSize: '12px', color: '#FDE68A', marginBottom: '10px', lineHeight: 1.45 }}>
+                  Reset code sent to <strong>{forgotResetChallenge.maskedEmail}</strong> for <strong>{forgotResetChallenge.staffId}</strong>.
+                </div>
+
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={forgotOtpInput}
+                  onChange={(e) => setForgotOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit OTP code"
+                  style={{
+                    width: '100%',
+                    padding: '11px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(255,255,255,0.1)',
+                    border: '1px solid #F59E0B',
+                    color: '#FFFFFF',
+                    fontSize: '18px',
+                    fontWeight: 900,
+                    letterSpacing: '0.25em',
+                    textAlign: 'center',
+                    marginBottom: '10px',
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+                <input
+                  type="password"
+                  value={forgotNewPassword}
+                  onChange={(e) => setForgotNewPassword(e.target.value)}
+                  placeholder="New password (min 8 chars)"
+                  style={{
+                    width: '100%',
+                    padding: '11px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#FFFFFF',
+                    fontSize: '13px',
+                    marginBottom: '10px',
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+                <input
+                  type="password"
+                  value={forgotConfirmPassword}
+                  onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  style={{
+                    width: '100%',
+                    padding: '11px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#FFFFFF',
+                    fontSize: '13px',
+                    marginBottom: '12px',
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+
+                {loginErrorMsg && (
+                  <div style={{ color: '#F87171', fontSize: '12px', marginBottom: '10px', fontWeight: 600 }}>
+                    ⚠️ {loginErrorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loginBusy}
+                  style={{
+                    width: '100%',
+                    padding: '13px',
+                    borderRadius: '10px',
+                    background: BRAND.logoLeafGreen,
+                    color: '#FFFFFF',
+                    fontWeight: 900,
+                    fontSize: '13px',
+                    border: 'none',
+                    cursor: loginBusy ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {loginBusy ? 'Updating Password...' : 'Verify OTP & Save New Password ✓'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthViewMode('LOGIN');
+                    setLoginErrorMsg('');
+                  }}
+                  style={{ width: '100%', marginTop: '10px', background: 'none', border: 'none', color: '#9CA3AF', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  ← Cancel Reset
+                </button>
+              </form>
+            )}
           </div>
 
           {/* Right Column: Production Security Info OR Local Dev 1-Click Role Switcher */}
@@ -8986,23 +9506,55 @@ export default function AdminDashboard() {
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleUpdateMgmtApplicationStatus(selectedMgmtAppDossier, 'APPROVED_ONBOARDED')}
-                  style={{
-                    padding: '11px 22px',
-                    borderRadius: '10px',
-                    background: '#059669',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    fontSize: '13px',
-                    fontWeight: 900,
-                    cursor: 'pointer',
-                    boxShadow: '0 4px 14px rgba(5, 150, 105, 0.35)',
-                  }}
-                >
-                  ✓ Approve & Appoint as Regional Manager (Generate GET-XXX ID)
-                </button>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const stateStr = String(selectedMgmtAppDossier.stateAndCity || selectedMgmtAppDossier.currentState || 'FCT Abuja').split(/[—–,-]/)[0].trim();
+                      const cityStr = String(selectedMgmtAppDossier.stateAndCity || '').split(/[—–,-]/).slice(1).join(', ').trim();
+                      openPartnerInviteModal({
+                        role: 'MANAGER',
+                        lockRole: false,
+                        email: selectedMgmtAppDossier.email || '',
+                        fullName: selectedMgmtAppDossier.fullName || '',
+                        phone: selectedMgmtAppDossier.phone || '',
+                        state: stateStr || 'FCT Abuja',
+                        districts: cityStr || '',
+                        enrollmentId: selectedMgmtAppDossier.id || null,
+                      });
+                    }}
+                    style={{
+                      padding: '11px 16px',
+                      borderRadius: '10px',
+                      background: '#064E3B',
+                      color: '#F3D992',
+                      border: '1.5px solid #C8A24A',
+                      fontSize: '12.5px',
+                      fontWeight: 900,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ✉️ Send Account Setup Link (Self-Activate)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateMgmtApplicationStatus(selectedMgmtAppDossier, 'APPROVED_ONBOARDED')}
+                    style={{
+                      padding: '11px 22px',
+                      borderRadius: '10px',
+                      background: '#059669',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      fontSize: '13px',
+                      fontWeight: 900,
+                      cursor: 'pointer',
+                      boxShadow: '0 4px 14px rgba(5, 150, 105, 0.35)',
+                    }}
+                  >
+                    ✓ Approve & Appoint as Regional Manager (Generate GET-XXX ID)
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -12583,6 +13135,15 @@ export default function AdminDashboard() {
               });
               setRecruitAgentModalOpen(true);
             }}
+            onInviteAgent={(mgr) => {
+              openPartnerInviteModal({
+                role: 'AGENT',
+                lockRole: true,
+                state: mgr?.territoryName || activeMgr?.territoryName || 'FCT Abuja',
+                districts: mgr?.assignedDistricts || activeMgr?.assignedDistricts || '',
+                lockedManager: mgr || activeMgr,
+              });
+            }}
             onOpenAgentDossier={(ag) => {
               setSelectedAgentDossier(ag);
               setAgentDossierTab('PROFILE');
@@ -12661,6 +13222,21 @@ export default function AdminDashboard() {
             );
           })()}
           {recruitAgentModalOpen && renderRecruitAgentModal()}
+          <SendPartnerInviteModal
+            isOpen={partnerInviteModal.isOpen}
+            onClose={() => setPartnerInviteModal((p) => ({ ...p, isOpen: false }))}
+            initialRole={partnerInviteModal.role}
+            lockRole={partnerInviteModal.lockRole}
+            initialEmail={partnerInviteModal.email}
+            initialFullName={partnerInviteModal.fullName}
+            initialPhone={partnerInviteModal.phone}
+            initialState={partnerInviteModal.state}
+            initialDistricts={partnerInviteModal.districts}
+            initialEnrollmentId={partnerInviteModal.enrollmentId}
+            lockedManager={partnerInviteModal.lockedManager}
+            managersList={regionalManagersList}
+            invitedByLabel={`${activeMgr?.fullName || activeStaff?.fullName || 'Regional Manager'} (${activeMgr?.staffId || activeStaff?.staffId || 'MG'})`}
+          />
         </>
       );
     }
@@ -24705,7 +25281,26 @@ export default function AdminDashboard() {
             </p>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => openPartnerInviteModal({ role: 'MANAGER', lockRole: false })}
+              style={{
+                padding: '10px 16px',
+                borderRadius: '10px',
+                background: 'linear-gradient(135deg, #FEF3C7 0%, #FDE68A 100%)',
+                border: '1.5px solid #C8A24A',
+                color: '#78350F',
+                fontSize: '12.5px',
+                fontWeight: 900,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              <span>✉️ Invite Manager / Agent Link</span>
+            </button>
             <button
               type="button"
               onClick={() => setNewManagerModalOpen(true)}
@@ -25486,40 +26081,62 @@ export default function AdminDashboard() {
         </p>
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setRecruitAgentForm({
-            fullName: '',
-            phone: '',
-            email: '',
-            nin: '',
-            managerId: 'GET-009',
-            territoryId: 'NG-FCT',
-            assignedDistricts: 'Wuse 2, Maitama, Garki',
-            monthlyTargetStores: 25,
-            commissionPerStore: 5000,
-          });
-          setRecruitAgentModalOpen(true);
-        }}
-        style={{
-          padding: '10px 18px',
-          borderRadius: '10px',
-          background: '#818CF8',
-          border: 'none',
-          color: '#1E1B4B',
-          fontSize: '12.5px',
-          fontWeight: 800,
-          cursor: 'pointer',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          boxShadow: '0 4px 12px rgba(129, 140, 248, 0.35)',
-        }}
-      >
-        <Plus size={16} />
-        <span>+ Onboard Field Agent</span>
-      </button>
+      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <button
+          type="button"
+          onClick={() => openPartnerInviteModal({ role: 'AGENT', lockRole: false })}
+          style={{
+            padding: '10px 16px',
+            borderRadius: '10px',
+            background: 'linear-gradient(135deg, #FEF3C7 0%, #FDE68A 100%)',
+            border: '1.5px solid #C8A24A',
+            color: '#78350F',
+            fontSize: '12.5px',
+            fontWeight: 900,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          <span>✉️ Invite Agent via Link</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setRecruitAgentForm({
+              fullName: '',
+              phone: '',
+              email: '',
+              nin: '',
+              managerId: regionalManagersList[0]?.staffId || 'GET-009',
+              territoryId: 'NG-FCT',
+              assignedDistricts: 'Wuse 2, Maitama, Garki',
+              monthlyTargetStores: 25,
+              commissionPerStore: 5000,
+            });
+            setRecruitAgentModalOpen(true);
+          }}
+          style={{
+            padding: '10px 18px',
+            borderRadius: '10px',
+            background: '#818CF8',
+            border: 'none',
+            color: '#1E1B4B',
+            fontSize: '12.5px',
+            fontWeight: 800,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            boxShadow: '0 4px 12px rgba(129, 140, 248, 0.35)',
+          }}
+        >
+          <Plus size={16} />
+          <span>+ Onboard Field Agent</span>
+        </button>
+      </div>
     </div>
 
     {/* 4 Scorecard KPI Tiles - Fully Interactive & Clickable */}
@@ -37613,6 +38230,21 @@ GETIT Dispatch & Customer Support Operations Desk`;
       {renderFlagShopModal()}
       {renderMasterCredentialsVaultModal()}
       {renderGatewayConfigModal()}
+      <SendPartnerInviteModal
+        isOpen={partnerInviteModal.isOpen}
+        onClose={() => setPartnerInviteModal((p) => ({ ...p, isOpen: false }))}
+        initialRole={partnerInviteModal.role}
+        lockRole={partnerInviteModal.lockRole}
+        initialEmail={partnerInviteModal.email}
+        initialFullName={partnerInviteModal.fullName}
+        initialPhone={partnerInviteModal.phone}
+        initialState={partnerInviteModal.state}
+        initialDistricts={partnerInviteModal.districts}
+        initialEnrollmentId={partnerInviteModal.enrollmentId}
+        lockedManager={partnerInviteModal.lockedManager}
+        managersList={regionalManagersList}
+        invitedByLabel={`${activeStaff?.fullName || 'GETIT HQ'} (${activeStaff?.staffId || 'GET-001'})`}
+      />
       {credentialToast && (
         <div
           style={{

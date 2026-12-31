@@ -48,6 +48,7 @@ export default function RegionalManagerPortalView({
   shopAuditDecisions = {},
   isCeoSurveillance = false,
   onRecruitAgent,
+  onInviteAgent,
   onOpenAgentDossier,
   onOpenAgentLogs,
   onEnterAgentMobile,
@@ -566,29 +567,51 @@ export default function RegionalManagerPortalView({
             </div>
 
             {/* Primary Quick Action Buttons */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: onInviteAgent ? '1fr 1fr 1fr' : '1fr 1fr', gap: '8px' }}>
               <button
                 type="button"
                 onClick={() => onRecruitAgent && onRecruitAgent(manager)}
                 style={{
-                  padding: '14px 12px',
+                  padding: '13px 8px',
                   borderRadius: '18px',
                   background: '#064E3B',
                   color: '#FFFFFF',
                   border: 'none',
-                  fontSize: '13px',
+                  fontSize: '12px',
                   fontWeight: 800,
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '7px',
+                  gap: '5px',
                   boxShadow: '0 6px 16px rgba(6, 78, 59, 0.2)',
                 }}
               >
-                <Plus size={16} />
-                <span>Recruit Agent</span>
+                <Plus size={15} />
+                <span>Recruit</span>
               </button>
+              {onInviteAgent && (
+                <button
+                  type="button"
+                  onClick={() => onInviteAgent(manager)}
+                  style={{
+                    padding: '13px 8px',
+                    borderRadius: '18px',
+                    background: '#ECFDF5',
+                    color: '#064E3B',
+                    border: '1.5px solid #6EE7B7',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '5px',
+                  }}
+                >
+                  <span>✉️ Invite Link</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -596,22 +619,22 @@ export default function RegionalManagerPortalView({
                   setActiveTab('SHOPS');
                 }}
                 style={{
-                  padding: '14px 12px',
+                  padding: '13px 8px',
                   borderRadius: '18px',
                   background: pendingStores.length > 0 ? '#FFFBEB' : '#FFFFFF',
                   color: pendingStores.length > 0 ? '#92400E' : '#064E3B',
                   border: `1.5px solid ${pendingStores.length > 0 ? '#F59E0B' : 'rgba(6,78,59,0.2)'}`,
-                  fontSize: '13px',
+                  fontSize: '12px',
                   fontWeight: 800,
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '7px',
+                  gap: '5px',
                 }}
               >
-                <Store size={16} />
-                <span>{pendingStores.length > 0 ? `Audit (${pendingStores.length})` : 'Shop Audits'}</span>
+                <Store size={15} />
+                <span>{pendingStores.length > 0 ? `Audit (${pendingStores.length})` : 'Audits'}</span>
               </button>
             </div>
 
@@ -861,26 +884,46 @@ export default function RegionalManagerPortalView({
                   Manage, inspect &amp; recruit ground agents
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onRecruitAgent && onRecruitAgent(manager)}
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: '14px',
-                  background: '#064E3B',
-                  color: '#FFFFFF',
-                  border: 'none',
-                  fontSize: '12.5px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                }}
-              >
-                <Plus size={15} />
-                <span>Recruit</span>
-              </button>
+              <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                {onInviteAgent && (
+                  <button
+                    type="button"
+                    onClick={() => onInviteAgent(manager)}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '14px',
+                      background: '#ECFDF5',
+                      color: '#064E3B',
+                      border: '1.5px solid #6EE7B7',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ✉️ Invite
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onRecruitAgent && onRecruitAgent(manager)}
+                  style={{
+                    padding: '10px 13px',
+                    borderRadius: '14px',
+                    background: '#064E3B',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>Recruit</span>
+                </button>
+              </div>
             </div>
 
             {/* Search & Status Pills */}

@@ -6,6 +6,7 @@ import VendorPortal from './components/vendor/VendorPortal';
 import RiderApp from './components/rider/RiderApp';
 import AdminDashboard from './components/admin/AdminDashboard';
 import InvestorPortalPage from './components/investors/InvestorPortalPage';
+import PartnerActivationPage from './components/admin/PartnerActivationPage';
 import { navigateToPath } from './utils/navigation';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 
@@ -99,11 +100,24 @@ export default function App() {
   const normalizedPath = String(pathname || '/').replace(/\/+$/, '') || '/';
   const isInvestorRoute =
     normalizedPath === '/investors' || normalizedPath.startsWith('/investors/');
+  const isActivationRoute =
+    normalizedPath === '/activate' ||
+    normalizedPath.startsWith('/activate/') ||
+    normalizedPath === '/onboard' ||
+    normalizedPath.startsWith('/onboard/');
 
   if (isInvestorRoute) {
     return (
       <PortalErrorBoundary>
         <InvestorPortalPage onNavigateHome={() => navigateToPath('/')} />
+      </PortalErrorBoundary>
+    );
+  }
+
+  if (isActivationRoute) {
+    return (
+      <PortalErrorBoundary>
+        <PartnerActivationPage onGoToLogin={() => navigateToPath('/')} />
       </PortalErrorBoundary>
     );
   }
